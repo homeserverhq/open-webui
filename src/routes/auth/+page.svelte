@@ -702,7 +702,6 @@
 								>. This release is independently maintained and is not affiliated with, endorsed by,
 								or maintained by the official Open WebUI team.
 							</div>
-							</div>
 						</div>
 						{#if $config?.metadata?.login_footer}
 							<div class="max-w-3xl mx-auto text-center">
