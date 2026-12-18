@@ -140,16 +140,10 @@
 	$: firstName = firstNameOf($user?.name);
 	$: showGreeting = !!firstName && !selectedModelDescription;
 	$: greeting = getGreeting((key, options) => $i18n.t(key, options), firstName);
-	// The model's own suggestions come first, then activity, then the default suggestions.
+	// The model's own suggestions come first, then the configured/default suggestions.
 	$: modelSuggestionPrompts =
 		resolveLocalizedModelPromptSuggestions(atSelectedModel, $i18n.language) ??
 		resolveLocalizedModelPromptSuggestions(models[selectedModelIdx], $i18n.language);
-	// A filtered list stays even when empty, so its menu can clear the filter.
-	$: showActivity =
-		!modelSuggestionPrompts?.length &&
-		(($activity?.length ?? 0) > 0 || !!($activityView.show || $activityView.actor));
-	// Until activity first loads, show neither rather than flash the defaults.
-	$: waitingForActivity = !modelSuggestionPrompts?.length && $activity === null;
 	$: selectedSuggestionPrompts =
 		modelSuggestionPrompts ??
 		resolveLocalizedPromptSuggestions(
@@ -158,6 +152,13 @@
 			$i18n.language,
 			(key) => $i18n.t(key)
 		);
+	$: hasSuggestionPrompts = (selectedSuggestionPrompts?.length ?? 0) > 0;
+	// Activity is the fallback when suggestions are explicitly disabled or empty.
+	// A filtered list stays even when empty, so its menu can clear the filter.
+	$: showActivity =
+		!hasSuggestionPrompts && (($activity?.length ?? 0) > 0 || !!($activityView.show || $activityView.actor));
+	// Until activity first loads, show neither rather than flash the fallback.
+	$: waitingForActivity = !hasSuggestionPrompts && $activity === null;
 
 	// Home's layout is being changed. A temporary chat has no menu to leave that from.
 	let editing = false;
