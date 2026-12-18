@@ -306,6 +306,12 @@
   "url": "https://pypi.org/project/docstring-parser/"
  },
  {
+  "name": "docx-revisions",
+  "version": "0.1.5",
+  "license": "MIT",
+  "url": "https://pypi.org/project/docx-revisions/"
+ },
+ {
   "name": "durationpy",
   "version": "0.11",
   "license": "MIT",
@@ -496,6 +502,12 @@
   "version": "0.28.1",
   "license": "BSD License",
   "url": "https://pypi.org/project/httpx/"
+ },
+ {
+  "name": "httpx-sse",
+  "version": "0.4.3",
+  "license": "MIT",
+  "url": "https://pypi.org/project/httpx-sse/"
  },
  {
   "name": "httpx2",
@@ -706,6 +718,12 @@
   "version": "4.0.1",
   "license": "BSD-3-Clause",
   "url": "https://pypi.org/project/oauthlib/"
+ },
+ {
+  "name": "odfpy",
+  "version": "1.4.1",
+  "license": "Apache Software License",
+  "url": "https://pypi.org/project/odfpy/"
  },
  {
   "name": "olefile",
@@ -1098,6 +1116,12 @@
   "url": "https://pypi.org/project/pymilvus/"
  },
  {
+  "name": "pymupdf",
+  "version": "1.28.2",
+  "license": "Dual Licensed - GNU AFFERO GPL 3.0 or Artifex Commercial License",
+  "url": "https://pypi.org/project/pymupdf/"
+ },
+ {
   "name": "PyOTP",
   "version": "2.9.0",
   "license": "MIT License",
@@ -1122,6 +1146,12 @@
   "url": "https://pypi.org/project/pyproject-hooks/"
  },
  {
+  "name": "pytesseract",
+  "version": "0.3.13",
+  "license": "Apache Software License",
+  "url": "https://pypi.org/project/pytesseract/"
+ },
+ {
   "name": "python-calamine",
   "version": "0.10.0",
   "license": "MIT",
@@ -1132,6 +1162,12 @@
   "version": "2.9.0.post0",
   "license": "Apache Software License",
   "url": "https://pypi.org/project/python-dateutil/"
+ },
+ {
+  "name": "python-docx",
+  "version": "1.2.0",
+  "license": "MIT License",
+  "url": "https://pypi.org/project/python-docx/"
  },
  {
   "name": "python-dotenv",
