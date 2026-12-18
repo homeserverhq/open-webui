@@ -16,11 +16,13 @@
 	import Textarea from '$lib/components/common/Textarea.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import { config } from '$lib/stores';
-	import { getContext, onMount } from 'svelte';
+	import { getContext, onMount, tick } from 'svelte';
 	import { toast } from 'svelte-sonner';
 	import AdminSettingField from './AdminSettingField.svelte';
 	import AdminSettingRow from './AdminSettingRow.svelte';
 	import AdminSettingSection from './AdminSettingSection.svelte';
+	import AdminSettingSaveButton from './AdminSettingSaveButton.svelte';
+	import { getChangedKeys } from '$lib/utils';
 	import SettingsSelect from '$lib/components/common/SettingsSelect.svelte';
 
 	const i18n: any = getContext('i18n');
@@ -51,13 +53,96 @@
 
 	let oauthConfig: any = null;
 	$: oauthEditable = oauthConfig?.ENABLE_OAUTH_PERSISTENT_CONFIG ?? true;
+
+	let savedConfig: Record<string, any> | null = null;
+
+	export let dirty = false;
+	$: dirty = getChangedKeys(savedConfig, settings).length > 0;
+	$: settings = { ...adminConfig, ENABLE_LDAP, ...LDAP_SERVER, ...oauthConfig };
+	$: settingLabels = {
+		DEFAULT_USER_ROLE: $i18n.t('settings.admin.authentication.defaultUserRole.label'),
+		DEFAULT_GROUP_ID: $i18n.t('settings.admin.authentication.defaultGroup.label'),
+		ENABLE_LOGIN_FORM: $i18n.t('settings.admin.authentication.loginForm.label'),
+		ENABLE_SIGNUP: $i18n.t('settings.admin.authentication.newSignUps.label'),
+		ENABLE_API_KEYS: $i18n.t('settings.admin.authentication.apiKeys.label'),
+		ENABLE_API_KEYS_ENDPOINT_RESTRICTIONS: $i18n.t(
+			'settings.admin.authentication.apiKeyEndpointRestrictions.label'
+		),
+		API_KEYS_ALLOWED_ENDPOINTS: $i18n.t('settings.admin.authentication.allowedEndpoints.label'),
+		JWT_EXPIRES_IN: $i18n.t('settings.admin.authentication.jwtExpiration.label'),
+		ENABLE_MFA: $i18n.t('Require an authenticator for all users'),
+		MFA_ALLOW_OAUTH_BYPASS: $i18n.t('Allow OAuth sign-in without an authenticator'),
+		MFA_ALLOW_TRUSTED_HEADER_BYPASS: $i18n.t(
+			'Allow trusted-header sign-in without an authenticator'
+		),
+		SHOW_ADMIN_DETAILS: $i18n.t('settings.admin.authentication.adminDetails.label'),
+		ADMIN_EMAIL: $i18n.t('settings.admin.authentication.adminContactEmail.label'),
+		PENDING_USER_OVERLAY_TITLE: $i18n.t(
+			'settings.admin.authentication.pendingUserOverlayTitle.label'
+		),
+		PENDING_USER_OVERLAY_CONTENT: $i18n.t(
+			'settings.admin.authentication.pendingUserOverlayContent.label'
+		),
+		ENABLE_LDAP: $i18n.t('settings.admin.authentication.ldap.label'),
+		label: $i18n.t('settings.admin.authentication.label.label'),
+		host: $i18n.t('settings.admin.authentication.host.label'),
+		port: $i18n.t('settings.admin.authentication.port.label'),
+		app_dn: $i18n.t('settings.admin.authentication.applicationDn.label'),
+		app_dn_password: $i18n.t('settings.admin.authentication.applicationDnPassword.label'),
+		attribute_for_mail: $i18n.t('settings.admin.authentication.attributeForMail.label'),
+		attribute_for_username: $i18n.t('settings.admin.authentication.attributeForUsername.label'),
+		default_email_domain: $i18n.t('settings.admin.authentication.defaultEmailDomain.label'),
+		search_base: $i18n.t('settings.admin.authentication.searchBase.label'),
+		search_filters: $i18n.t('settings.admin.authentication.searchFilters.label'),
+		use_tls: $i18n.t('settings.admin.authentication.tls.label'),
+		certificate_path: $i18n.t('settings.admin.authentication.certificatePath.label'),
+		validate_cert: $i18n.t('settings.admin.authentication.validateCertificate.label'),
+		ciphers: $i18n.t('settings.admin.authentication.ciphers.label'),
+		enable_group_management: $i18n.t('settings.admin.authentication.enableGroupManagement.label'),
+		enable_group_creation: $i18n.t('settings.admin.authentication.enableGroupCreation.label'),
+		attribute_for_groups: $i18n.t('settings.admin.authentication.groupAttribute.label'),
+		ENABLE_OAUTH: $i18n.t('settings.admin.authentication.oauthOidc.label'),
+		OAUTH_PROVIDER_NAME: $i18n.t('settings.admin.authentication.providerName.label'),
+		OPENID_PROVIDER_URL: $i18n.t('settings.admin.authentication.providerUrl.label'),
+		OAUTH_CLIENT_ID: $i18n.t('settings.admin.authentication.clientId.label'),
+		OAUTH_CLIENT_SECRET: $i18n.t('settings.admin.authentication.clientSecret.label'),
+		OPENID_REDIRECT_URI: $i18n.t('settings.admin.authentication.redirectUri.label'),
+		OAUTH_SCOPES: $i18n.t('settings.admin.authentication.scopes.label'),
+		OAUTH_EMAIL_CLAIM: $i18n.t('settings.admin.authentication.emailClaim.label'),
+		OAUTH_USERNAME_CLAIM: $i18n.t('settings.admin.authentication.usernameClaim.label'),
+		OAUTH_PICTURE_CLAIM: $i18n.t('settings.admin.authentication.pictureClaim.label'),
+		OAUTH_SUB_CLAIM: $i18n.t('settings.admin.authentication.subClaim.label'),
+		ENABLE_OAUTH_SIGNUP: $i18n.t('settings.admin.authentication.oauthSignup.label'),
+		OAUTH_MERGE_ACCOUNTS_BY_EMAIL: $i18n.t(
+			'settings.admin.authentication.mergeAccountsByEmail.label'
+		),
+		OAUTH_AUTO_REDIRECT: $i18n.t('settings.admin.authentication.autoRedirect.label'),
+		OAUTH_ALLOWED_DOMAINS: $i18n.t('settings.admin.authentication.allowedDomains.label'),
+		ENABLE_OAUTH_ROLE_MANAGEMENT: $i18n.t('settings.admin.authentication.roleMapping.label'),
+		OAUTH_ROLES_CLAIM: $i18n.t('settings.admin.authentication.rolesClaim.label'),
+		OAUTH_ADMIN_ROLES: $i18n.t('settings.admin.authentication.adminRoles.label'),
+		OAUTH_ALLOWED_ROLES: $i18n.t('settings.admin.authentication.allowedRoles.label'),
+		ENABLE_OAUTH_GROUP_MANAGEMENT: $i18n.t(
+			'settings.admin.authentication.enableOauthGroupManagement.label'
+		),
+		ENABLE_OAUTH_GROUP_CREATION: $i18n.t(
+			'settings.admin.authentication.enableOauthGroupCreation.label'
+		),
+		OAUTH_GROUP_CLAIM: $i18n.t('settings.admin.authentication.groupClaim.label'),
+		OAUTH_BLOCKED_GROUPS: $i18n.t('settings.admin.authentication.blockedGroups.label'),
+		OAUTH_UPDATE_EMAIL_ON_LOGIN: $i18n.t('settings.admin.authentication.updateEmail.label'),
+		OAUTH_UPDATE_NAME_ON_LOGIN: $i18n.t('settings.admin.authentication.updateName.label'),
+		OAUTH_UPDATE_PICTURE_ON_LOGIN: $i18n.t('settings.admin.authentication.updatePicture.label')
+	};
+	const sensitiveKeys = ['app_dn_password', 'OAUTH_CLIENT_SECRET'];
 	const inputClass =
-		'w-full h-7 rounded-lg border border-gray-100/50 bg-gray-50/40 px-2 text-xs text-gray-700 outline-hidden transition-colors placeholder:text-gray-300 focus:border-blue-400 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-300 dark:placeholder:text-gray-700 dark:focus:border-blue-500';
+		'w-full h-7 rounded-lg border border-base-100/50 bg-base-50/40 px-2 text-xs text-base-700 outline-hidden transition-colors placeholder:text-base-300 focus:border-blue-400 dark:border-base-0/[0.04] dark:bg-base-0/[0.03] dark:text-base-300 dark:placeholder:text-base-700 dark:focus:border-blue-500';
 	const textareaClass =
-		'w-full rounded-lg border border-gray-100/50 bg-gray-50/40 px-2 py-1.5 text-xs text-gray-700 outline-hidden transition-colors placeholder:text-gray-300 focus:border-blue-400 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-300 dark:placeholder:text-gray-700 dark:focus:border-blue-500';
+		'w-full rounded-lg border border-base-100/50 bg-base-50/40 px-2 py-1.5 text-xs text-base-700 outline-hidden transition-colors placeholder:text-base-300 focus:border-blue-400 dark:border-base-0/[0.04] dark:bg-base-0/[0.03] dark:text-base-300 dark:placeholder:text-base-700 dark:focus:border-blue-500';
 
 	const updateLdapServerHandler = async () => {
 		await updateLdapConfig(localStorage.token, ENABLE_LDAP);
+		savedConfig = { ...savedConfig, ENABLE_LDAP };
 		if (!ENABLE_LDAP) return true;
 
 		// Honor the "Default to memberOf" hint: fall back to the default group
@@ -71,6 +156,9 @@
 			toast.error(`${error}`);
 			return null;
 		});
+		if (res) {
+			savedConfig = { ...savedConfig, ...structuredClone(LDAP_SERVER) };
+		}
 
 		return !!res;
 	};
@@ -83,6 +171,7 @@
 		});
 		if (res) {
 			oauthConfig = res;
+			savedConfig = { ...savedConfig, ...structuredClone(res) };
 		}
 		return !!res;
 	};
@@ -100,6 +189,7 @@
 		}
 		if (res) {
 			adminConfig = res;
+			savedConfig = { ...savedConfig, ...structuredClone(res) };
 		}
 		return !!res;
 	};
@@ -137,15 +227,14 @@
 
 		const ldapConfig = await getLdapConfig(localStorage.token);
 		ENABLE_LDAP = ldapConfig.ENABLE_LDAP;
+
+		await tick();
+		savedConfig = structuredClone(settings);
 	});
 </script>
 
 <form class="flex h-full flex-col justify-between text-sm" on:submit|preventDefault={submitHandler}>
-	<h2 class="text-sm font-medium text-gray-900 dark:text-white mb-4">
-		{$i18n.t('settings.admin.authentication.title')}
-	</h2>
-
-	<div class="flex-1 min-h-0 overflow-y-auto scrollbar-hover pr-1.5">
+	<div class="flex-1 min-h-0 overflow-y-auto scrollbar-hover pe-1.5">
 		{#if adminConfig !== null}
 			<AdminSettingSection
 				title={$i18n.t('settings.admin.authentication.sections.userAccess.title')}
@@ -236,9 +325,9 @@
 								bind:value={adminConfig.API_KEYS_ALLOWED_ENDPOINTS}
 							/>
 							<a
-								href="https://docs.openwebui.com/reference/api-endpoints"
+								href="https://docs.openwebui.com/reference/api"
 								target="_blank"
-								class="mt-1 block text-[0.6875rem] text-gray-400 underline hover:text-gray-700 dark:text-gray-600 dark:hover:text-gray-300"
+								class="mt-1 block text-[0.6875rem] text-base-400 underline hover:text-base-700 dark:text-base-600 dark:hover:text-base-300"
 							>
 								{$i18n.t('To learn more about available endpoints, visit our documentation.')}
 							</a>
@@ -279,7 +368,7 @@
 						ariaLabel={$i18n.t('Require an authenticator for all users')}
 					/>
 				</AdminSettingRow>
-				<p class="-mt-1 text-[0.6875rem] leading-4 text-gray-400 dark:text-gray-600">
+				<p class="-mt-0.5 text-[0.6875rem] leading-4 text-base-500 dark:text-base-400">
 					{$i18n.t('Changes sign out all devices. Users enroll on their next sign-in.')}
 				</p>
 				{#if adminConfig.ENABLE_MFA}
@@ -341,6 +430,7 @@
 							'Enter a title for the pending user info overlay. Leave empty for default.'
 						)}
 						bind:value={adminConfig.PENDING_USER_OVERLAY_TITLE}
+						maxSize={200}
 					/>
 				</AdminSettingField>
 
@@ -356,6 +446,7 @@
 							'Enter content for the pending user info overlay. Leave empty for default.'
 						)}
 						bind:value={adminConfig.PENDING_USER_OVERLAY_CONTENT}
+						maxSize={200}
 					/>
 				</AdminSettingField>
 			</AdminSettingSection>
@@ -371,7 +462,7 @@
 			</AdminSettingRow>
 
 			{#if ENABLE_LDAP}
-				<div class="grid grid-cols-1 gap-x-3 gap-y-2.5 sm:grid-cols-2">
+				<div class="grid grid-cols-1 gap-x-3 gap-y-2 sm:grid-cols-2">
 					<AdminSettingField
 						label={$i18n.t('settings.admin.authentication.label.label')}
 						description={$i18n.t('settings.admin.authentication.label.description')}
@@ -387,7 +478,7 @@
 					</AdminSettingField>
 				</div>
 
-				<div class="grid grid-cols-1 gap-x-3 gap-y-2.5 sm:grid-cols-2">
+				<div class="grid grid-cols-1 gap-x-3 gap-y-2 sm:grid-cols-2">
 					<AdminSettingField
 						label={$i18n.t('settings.admin.authentication.host.label')}
 						description={$i18n.t('settings.admin.authentication.host.description')}
@@ -405,7 +496,7 @@
 					<AdminSettingField
 						label={$i18n.t('settings.admin.authentication.port.label')}
 						description={$i18n.t('settings.admin.authentication.port.description')}
-						forId="ldap-port"
+						forId="port"
 					>
 						<Tooltip
 							placement="top-start"
@@ -413,7 +504,7 @@
 							className="w-full"
 						>
 							<input
-								id="ldap-port"
+								id="port"
 								class={inputClass}
 								type="number"
 								placeholder={$i18n.t('Enter server port')}
@@ -423,7 +514,7 @@
 					</AdminSettingField>
 				</div>
 
-				<div class="grid grid-cols-1 gap-x-3 gap-y-2.5 sm:grid-cols-2">
+				<div class="grid grid-cols-1 gap-x-3 gap-y-2 sm:grid-cols-2">
 					<AdminSettingField
 						label={$i18n.t('settings.admin.authentication.applicationDn.label')}
 						description={$i18n.t('settings.admin.authentication.applicationDn.description')}
@@ -455,7 +546,7 @@
 					</AdminSettingField>
 				</div>
 
-				<div class="grid grid-cols-1 gap-x-3 gap-y-2.5 sm:grid-cols-2">
+				<div class="grid grid-cols-1 gap-x-3 gap-y-2 sm:grid-cols-2">
 					<AdminSettingField
 						label={$i18n.t('settings.admin.authentication.attributeForMail.label')}
 						description={$i18n.t('settings.admin.authentication.attributeForMail.description')}
@@ -536,11 +627,11 @@
 					<input
 						id="ldap-search-filters"
 						class={inputClass}
-						placeholder={$i18n.t('Example: (&(objectClass=inetOrgPerson)(uid=%s))')}
+						placeholder={$i18n.t('Example: (objectClass=inetOrgPerson)')}
 						bind:value={LDAP_SERVER.search_filters}
 					/>
 					<a
-						class="mt-1 block text-[0.6875rem] text-gray-400 underline hover:text-gray-700 dark:text-gray-600 dark:hover:text-gray-300"
+						class="mt-1 block text-[0.6875rem] text-base-400 underline hover:text-base-700 dark:text-base-600 dark:hover:text-base-300"
 						href="https://ldap.com/ldap-filters/"
 						target="_blank"
 					>
@@ -648,7 +739,7 @@
 				{/if}
 
 				<fieldset
-					class="flex min-w-0 flex-col gap-2.5 disabled:cursor-not-allowed disabled:opacity-75"
+					class="flex min-w-0 flex-col gap-2 disabled:cursor-not-allowed disabled:opacity-75"
 					disabled={!oauthEditable}
 				>
 					<AdminSettingRow
@@ -660,12 +751,12 @@
 					</AdminSettingRow>
 
 					{#if oauthConfig.ENABLE_OAUTH}
-						<p class="text-xs text-gray-500 dark:text-gray-400">
+						<p class="text-xs text-base-500 dark:text-base-400">
 							{$i18n.t(
 								'Restart all Open WebUI instances to apply changes to the provider connection settings.'
 							)}
 						</p>
-						<div class="grid grid-cols-1 gap-x-3 gap-y-2.5 sm:grid-cols-2">
+						<div class="grid grid-cols-1 gap-x-3 gap-y-2 sm:grid-cols-2">
 							<AdminSettingField
 								label={$i18n.t('settings.admin.authentication.providerName.label')}
 								description={$i18n.t('settings.admin.authentication.providerName.description')}
@@ -693,7 +784,7 @@
 							</AdminSettingField>
 						</div>
 
-						<div class="grid grid-cols-1 gap-x-3 gap-y-2.5 sm:grid-cols-2">
+						<div class="grid grid-cols-1 gap-x-3 gap-y-2 sm:grid-cols-2">
 							<AdminSettingField
 								label={$i18n.t('settings.admin.authentication.clientId.label')}
 								description={$i18n.t('settings.admin.authentication.clientId.description')}
@@ -720,7 +811,7 @@
 							</AdminSettingField>
 						</div>
 
-						<div class="grid grid-cols-1 gap-x-3 gap-y-2.5 sm:grid-cols-2">
+						<div class="grid grid-cols-1 gap-x-3 gap-y-2 sm:grid-cols-2">
 							<AdminSettingField
 								label={$i18n.t('settings.admin.authentication.redirectUri.label')}
 								description={$i18n.t('settings.admin.authentication.redirectUri.description')}
@@ -748,7 +839,7 @@
 							</AdminSettingField>
 						</div>
 
-						<div class="grid grid-cols-1 gap-x-3 gap-y-2.5 sm:grid-cols-2">
+						<div class="grid grid-cols-1 gap-x-3 gap-y-2 sm:grid-cols-2">
 							<AdminSettingField
 								label={$i18n.t('settings.admin.authentication.emailClaim.label')}
 								description={$i18n.t('settings.admin.authentication.emailClaim.description')}
@@ -776,7 +867,7 @@
 							</AdminSettingField>
 						</div>
 
-						<div class="grid grid-cols-1 gap-x-3 gap-y-2.5 sm:grid-cols-2">
+						<div class="grid grid-cols-1 gap-x-3 gap-y-2 sm:grid-cols-2">
 							<AdminSettingField
 								label={$i18n.t('settings.admin.authentication.pictureClaim.label')}
 								description={$i18n.t('settings.admin.authentication.pictureClaim.description')}
@@ -861,7 +952,7 @@
 						</AdminSettingRow>
 
 						{#if oauthConfig.ENABLE_OAUTH_ROLE_MANAGEMENT}
-							<div class="grid grid-cols-1 gap-x-3 gap-y-2.5 sm:grid-cols-2">
+							<div class="grid grid-cols-1 gap-x-3 gap-y-2 sm:grid-cols-2">
 								<AdminSettingField
 									label={$i18n.t('settings.admin.authentication.rolesClaim.label')}
 									description={$i18n.t('settings.admin.authentication.rolesClaim.description')}
@@ -933,7 +1024,7 @@
 								/>
 							</AdminSettingRow>
 
-							<div class="grid grid-cols-1 gap-x-3 gap-y-2.5 sm:grid-cols-2">
+							<div class="grid grid-cols-1 gap-x-3 gap-y-2 sm:grid-cols-2">
 								<AdminSettingField
 									label={$i18n.t('settings.admin.authentication.groupClaim.label')}
 									description={$i18n.t('settings.admin.authentication.groupClaim.description')}
@@ -1000,12 +1091,7 @@
 		{/if}
 	</div>
 
-	<div class="flex justify-end pt-6 text-sm font-normal">
-		<button
-			class="flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-gray-900 px-2.5 text-xs font-normal text-white transition hover:bg-black disabled:opacity-60 dark:bg-gray-100 dark:text-gray-900 dark:hover:bg-white"
-			type="submit"
-		>
-			{$i18n.t('Save')}
-		</button>
+	<div class="flex justify-end pt-3 text-sm font-normal">
+		<AdminSettingSaveButton {settings} {savedConfig} labels={settingLabels} {sensitiveKeys} />
 	</div>
 </form>

@@ -21,8 +21,10 @@ from open_webui.events import EVENTS, publish_event
 from open_webui.env import SCIM_AUTH_PROVIDER
 from open_webui.internal.db import get_async_session
 from open_webui.models.auths import Auths
+from open_webui.models.chats import Chats
 from open_webui.models.groups import GroupModel, Groups, GroupHierarchyError
 from open_webui.models.users import UserModel, Users
+from open_webui.runs import stop_item_runs
 from open_webui.utils.auth import (
     decode_token,
     get_admin_user,
@@ -277,7 +279,7 @@ def get_scim_auth(request: Request, authorization: Optional[str] = Header(None))
 
         # Check if SCIM is enabled
         enable_scim = getattr(request.app.state, 'ENABLE_SCIM', False)
-        log.info('SCIM auth check - raw ENABLE_SCIM: %s, type: %s', enable_scim, type(enable_scim))
+        log.debug('SCIM auth check - raw ENABLE_SCIM: %s, type: %s', enable_scim, type(enable_scim))
 
         if not enable_scim:
             raise HTTPException(
@@ -346,6 +348,21 @@ async def find_user_by_external_id(external_id: str, db=None) -> Optional[UserMo
     return await Users.get_user_by_oauth_sub(provider, external_id, db=db)
 
 
+async def set_scim_active(request: Request, user: UserModel, active: bool, db) -> UserModel:
+    """SCIM's active flag archives or restores the user. It never touches an admin: a routine IdP sync or
+    misconfiguration must not lock out a locally-provisioned admin; admins are archived from the admin page."""
+    if user.role == 'admin' or active == (not user.archived_at):
+        return user
+    try:
+        user = await Users.set_archived(user.id, None if active else 'scim', db=db) or user
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from None
+    await publish_event(
+        request, EVENTS.USER_RESTORED if active else EVENTS.USER_ARCHIVED, subject_id=user.id, source='scim'
+    )
+    return user
+
+
 async def user_to_scim(user: UserModel, request: Request, db=None) -> SCIMUser:
     """Convert internal User model to SCIM User"""
     # Parse display name into name components
@@ -376,7 +393,7 @@ async def user_to_scim(user: UserModel, request: Request, db=None) -> SCIMUser:
         ),
         displayName=user.name,
         emails=[SCIMEmail(value=user.email)],
-        active=user.role != 'pending',
+        active=not user.archived_at and user.role != 'pending',
         photos=([SCIMPhoto(value=user.profile_image_url)] if user.profile_image_url else None),
         groups=groups if groups else None,
         meta=SCIMMeta(
@@ -640,7 +657,7 @@ async def create_user(
         password=await get_password_hash(str(uuid.uuid4())),
         name=name,
         profile_image_url=profile_image,
-        role='user' if user_data.active else 'pending',
+        role='user',
         db=db,
     )
 
@@ -668,6 +685,7 @@ async def create_user(
             'external_id': user_data.externalId,
         },
     )
+    new_user = await set_scim_active(request, new_user, user_data.active, db)
 
     return await user_to_scim(new_user, request, db=db)
 
@@ -705,11 +723,9 @@ async def update_user(
     if user_data.emails and len(user_data.emails) > 0:
         update_data['email'] = user_data.emails[0].value
 
-    # Do not let SCIM's active flag demote an existing admin: a routine IdP sync or misconfiguration
-    # must not silently strip a locally-provisioned admin's role and lock the instance out. Admin
-    # role changes go through the dedicated admin endpoints, not SCIM provisioning.
-    if user_data.active is not None and user.role != 'admin':
-        update_data['role'] = 'user' if user_data.active else 'pending'
+    # Users SCIM deactivated before archiving existed are pending: active brings them back as users.
+    if user_data.active and user.role == 'pending':
+        update_data['role'] = 'user'
 
     if user_data.photos and len(user_data.photos) > 0:
         update_data['profile_image_url'] = user_data.photos[0].value
@@ -726,6 +742,9 @@ async def update_user(
         provider = get_scim_provider()
         await Users.update_user_scim_by_id(user_id, provider, user_data.externalId, db=db)
         updated_user = await Users.get_user_by_id(user_id, db=db)
+
+    if user_data.active is not None:
+        updated_user = await set_scim_active(request, updated_user, user_data.active, db)
 
     updated_fields = list(update_data.keys()) + (['externalId'] if user_data.externalId else [])
     role_changed = updated_user.role != user.role
@@ -769,6 +788,7 @@ async def patch_user(
         )
 
     update_data = {}
+    active = None
     fields = {
         'userName': 'email',
         'displayName': 'name',
@@ -799,9 +819,7 @@ async def patch_user(
             if path == 'active':
                 if not isinstance(value, bool):
                     return scim_error(400, 'active must be a boolean', 'invalidValue')
-                # Same guard as update_user: never demote an existing admin via SCIM.
-                if user.role != 'admin':
-                    update_data['role'] = 'user' if value else 'pending'
+                active = value
             elif path in fields:
                 if not isinstance(value, str):
                     return scim_error(400, f'{path} must be a string', 'invalidValue')
@@ -815,6 +833,10 @@ async def patch_user(
                 update_data['scim'] = scim
             else:
                 return scim_error(400, f'Unsupported PATCH path: {path}', 'invalidPath')
+
+    # As in update_user: active brings a user SCIM deactivated before archiving back as a user.
+    if active and user.role == 'pending':
+        update_data['role'] = 'user'
 
     # Validate all operations before persisting once, and leave identical writes unchanged.
     update_data = {key: value for key, value in update_data.items() if value != getattr(user, key)}
@@ -831,6 +853,9 @@ async def patch_user(
             )
     else:
         updated_user = user
+
+    if active is not None:
+        updated_user = await set_scim_active(request, updated_user, active, db)
 
     role_changed = updated_user.role != user.role
 
@@ -877,12 +902,17 @@ async def delete_user(
             detail=ERROR_MESSAGES.ACTION_PROHIBITED,
         )
 
+    chat_ids = await Chats.get_chat_ids_by_user_id(user_id, db=db)
     success = await Auths.delete_auth_by_id(user_id, db=db)
     if not success:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail='Failed to delete user',
         )
+
+    # Delete first so stopped sub-agents have no chat to report back to.
+    for chat_id in chat_ids:
+        await stop_item_runs(request.app.state.redis, chat_id)
 
     await publish_event(
         request,
@@ -1166,10 +1196,10 @@ async def patch_group(
             if path == 'members':
                 # Add members
                 if isinstance(value, list):
-                    for member in value:
-                        if isinstance(member, dict) and 'value' in member:
-                            await Groups.add_users_to_group(group_id, [member['value']], db=db)
-                            added_member_ids.append(member['value'])
+                    member_ids = [member['value'] for member in value if isinstance(member, dict) and 'value' in member]
+                    if member_ids:
+                        await Groups.add_users_to_group(group_id, member_ids, db=db)
+                        added_member_ids.extend(member_ids)
         elif op == 'remove':
             if path and path.startswith('members[value eq'):
                 # Remove specific member

@@ -23,7 +23,7 @@
 
 <Dropdown align="start" closeOnSelect>
 	<button
-		class="{className} flex size-5 items-center justify-center rounded-lg text-gray-500 hover:text-gray-900 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/5"
+		class="{className} flex size-5 items-center justify-center rounded-lg text-base-500 hover:text-base-900 dark:hover:text-base-0 hover:bg-base-1000/5 dark:hover:bg-base-0/5"
 		disabled={busy}
 		aria-label={$i18n.t('Page menu')}><EllipsisHorizontal className="size-3.5" /></button
 	>
@@ -37,6 +37,7 @@
 					>{$i18n.t('Rename page')}</button
 				>
 				{#if page.id !== 'main'}
+					<hr class="border-base-100 dark:border-base-800" />
 					<button
 						class="w-full text-start px-3 py-1.5 disabled:opacity-40"
 						disabled={index === 0 || siblings[index - 1]?.id === 'main'}
@@ -51,18 +52,19 @@
 						>{$i18n.t('Move page…')}</button
 					>
 				{/if}
+				<hr class="border-base-100 dark:border-base-800" />
 			{/if}
-			<hr class="border-gray-100 dark:border-gray-800" />
 			<button class="w-full text-start px-3 py-1.5" on:click={() => onCopyLink(page.id)}
 				>{$i18n.t('Copy page link')}</button
 			>
+			<hr class="border-base-100 dark:border-base-800" />
 			{#each ['md', 'txt', 'pdf'] as format}
 				<button class="w-full text-start px-3 py-1.5" on:click={() => onDownload(page.id, format)}
 					>{$i18n.t('Download page')} (.{format})</button
 				>
 			{/each}
 			{#if editable && page.id !== 'main'}
-				<hr class="border-gray-100 dark:border-gray-800" />
+				<hr class="border-base-100 dark:border-base-800" />
 				<button
 					class="w-full text-start px-3 py-1.5 disabled:opacity-40"
 					disabled={pages.length === 1}

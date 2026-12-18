@@ -44,8 +44,13 @@ async def changed(resource_type, resource_id):
     # No comment text, author, or activity IDs are sent to possibly stale subscribers.
     try:
         await sio.emit(
-            'comments:changed',
-            {'resource_type': resource_type, 'resource_id': resource_id},
+            'events',
+            {
+                'data': {
+                    'type': 'comments:changed',
+                    'data': {'resource_type': resource_type, 'resource_id': resource_id},
+                }
+            },
             room=comment_room(resource_type, resource_id),
         )
     except Exception:
@@ -93,6 +98,7 @@ async def mentions(
             select(User)
             .where(
                 User.role.in_(['user', 'admin']),
+                User.archived_at.is_(None),
                 User.name.ilike(
                     '%' + query.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%', escape='\\'
                 ),
@@ -118,7 +124,13 @@ async def list_comments(db, user, resource, resource_type, resource_id, parent_i
         Comment.resource_type == resource_type, Comment.resource_id == resource_id, Comment.parent_id == parent_id
     )
     if anchored:
-        query = query.where(Comment.meta['anchor'].as_string().is_not(None), Comment.deleted_at.is_(None))
+        query = query.where(
+            or_(
+                Comment.meta['anchor'].as_string().is_not(None),
+                Comment.meta['position'].as_string().is_not(None),
+            ),
+            Comment.deleted_at.is_(None),
+        )
     if cursor:
         try:
             timestamp, id = cursor.split(':', 1)
@@ -178,7 +190,7 @@ async def create_comment(
         content=form.content,
         target_type=form.target_type,
         target_id=form.target_id,
-        meta={'anchor': form.anchor.model_dump()} if form.anchor else None,
+        meta=form.model_dump(include={'anchor', 'position'}, exclude_none=True) or None,
         created_at=now,
         updated_at=now,
     )
@@ -194,7 +206,7 @@ async def create_comment(
         ):
             raise HTTPException(409, 'Comment ID already used')
         return (await comment_responses(db, [previous], user, resource.user_id))[0]
-    validate_comment_target(form.resource_type, resource, form)
+    await validate_comment_target(form.resource_type, resource, form)
     db.add(comment)
     await db.flush()
     response = (await comment_responses(db, [comment], user, resource.user_id))[0]

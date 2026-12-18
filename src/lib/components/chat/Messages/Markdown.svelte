@@ -8,6 +8,8 @@
 	import colonFenceExtension from '$lib/utils/marked/colon-fence-extension';
 	import footnoteExtension from '$lib/utils/marked/footnote-extension';
 	import citationExtension from '$lib/utils/marked/citation-extension';
+	import { rubyExtension } from '$lib/utils/marked/ruby-extension';
+	import { emptyTaskExtension } from '$lib/utils/marked/empty-task-extension';
 
 	const options = {
 		throwOnError: false
@@ -19,13 +21,15 @@
 	marked.use(footnoteExtension(options));
 	marked.use(colonFenceExtension(options));
 	marked.use(disableSingleTilde);
+	marked.use(emptyTaskExtension);
 	// Also set by RichTextInput, but messages can render before any input mounts.
 	marked.use({ breaks: true });
 	marked.use({
 		extensions: [
 			mentionExtension({ triggerChar: '@' }),
 			mentionExtension({ triggerChar: '#' }),
-			mentionExtension({ triggerChar: '$' })
+			mentionExtension({ triggerChar: '$' }),
+			rubyExtension()
 		]
 	});
 </script>
@@ -42,6 +46,7 @@
 	export let messageId = '';
 	export let content;
 	export let done = true;
+	/** @type {{id?: string, name?: string} | null} */
 	export let model = null;
 	export let save = false;
 	export let preview = false;
@@ -53,6 +58,8 @@
 	export let allowEmbeds = false;
 	export let allowHtml = true;
 	export let allowRemoteContent = true;
+	/** @type {((path: string) => void) | null} */
+	export let onOpenPath = null;
 
 	setContext('markdown', {
 		get allowRemoteContent() {
@@ -141,6 +148,7 @@
 		{allowEmbeds}
 		{onTaskClick}
 		{onSourceClick}
+		onOpenPath={allowRemoteContent ? onOpenPath : null}
 		{onToolCallResolved}
 		{onSave}
 		{onUpdate}

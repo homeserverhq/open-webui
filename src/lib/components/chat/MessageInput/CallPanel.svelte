@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { createEventDispatcher, getContext, onMount } from 'svelte';
-	import { config, showCallOverlay } from '$lib/stores';
+	import { config, voiceCall } from '$lib/stores';
 	import type { RealtimeCall } from '$lib/utils/realtime';
 	import CallOverlay from './CallOverlay.svelte';
 	import BridgeCallOverlay from './CallOverlay/BridgeCallOverlay.svelte';
@@ -14,12 +14,13 @@
 	export let stopResponse: Function;
 	export let modelId: string;
 	export let chatId: string;
+	export let chatStreaming = false;
 	export let eventTarget: EventTarget;
 	let started = false;
 	const dispatch = createEventDispatcher();
 
 	const close = () => {
-		showCallOverlay.set(false);
+		voiceCall.set(false);
 		dispatch('close');
 	};
 
@@ -58,6 +59,7 @@
 			{stopResponse}
 			{modelId}
 			{chatId}
+			{chatStreaming}
 			{eventTarget}
 			on:close
 		/>

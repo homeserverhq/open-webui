@@ -42,6 +42,9 @@ from open_webui.utils.json_codec import JSONCodec
 
 async def seed_registered_defaults():
     await Config.rename_prefix('rag.web', 'web')
+    await Config.rename_prefix('terminal_server', 'machines')  # Terminals became Machines
+    await Config.rename_prefix('task.model', 'system_model')  # Task Model became System Model
+    await Config.rename_prefix('task', 'system_model')  # and its task.* settings moved with it
     await Config.repair_config_rows()
     await Config.seed_defaults(DEFAULT_CONFIG)
 
@@ -52,7 +55,8 @@ async def async_reset_config():
 
 class EndpointFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
-        return record.getMessage().find('/health') == -1
+        message = record.getMessage()
+        return '/health' not in message and '/ready' not in message
 
 
 logging.getLogger('uvicorn.access').addFilter(EndpointFilter())
@@ -219,11 +223,6 @@ if CUSTOM_NAME:
         pass
 
 
-# Direct connections
-
-ENABLE_DIRECT_CONNECTIONS = os.getenv('ENABLE_DIRECT_CONNECTIONS', 'False').lower() == 'true'
-ENABLE_DIRECT_INTEGRATIONS = os.getenv('ENABLE_DIRECT_INTEGRATIONS', 'False').lower() == 'true'
-
 # OLLAMA_BASE_URL
 
 ENABLE_OLLAMA_API = os.getenv('ENABLE_OLLAMA_API', 'True').lower() == 'true'
@@ -281,7 +280,7 @@ def _resolve_ollama_base_url(url: str) -> str:
 
 # Auto-resolve Ollama port when no explicit URL was provided by the user.
 # The Dockerfile default is "/ollama" which the block above rewrites to :11434.
-if os.getenv('OLLAMA_BASE_URL', '') in ('', '/ollama') and not os.getenv('OLLAMA_BASE_URLS', ''):
+if ENABLE_OLLAMA_API and os.getenv('OLLAMA_BASE_URL', '') in ('', '/ollama') and not os.getenv('OLLAMA_BASE_URLS', ''):
     OLLAMA_BASE_URL = _resolve_ollama_base_url(OLLAMA_BASE_URL)
 
 
@@ -375,16 +374,18 @@ TOOL_SERVER_CONNECTIONS = tool_server_connections
 
 OAUTH_CLIENT_TIMEOUT = os.getenv('OAUTH_CLIENT_TIMEOUT', '')
 
-# TERMINAL_SERVER
+# MACHINES (formerly TERMINAL_SERVER: stored rows are renamed on load; TERMINAL_SERVER_CONNECTIONS is a fallback)
 
-terminal_server_connections = JSONCodec.loads(os.getenv('TERMINAL_SERVER_CONNECTIONS', '[]'))
+MACHINE_CONNECTIONS = JSONCodec.loads(
+    os.getenv('MACHINE_CONNECTIONS') or os.getenv('TERMINAL_SERVER_CONNECTIONS') or '[]'
+)
 
-TERMINAL_SERVER_CONNECTIONS = terminal_server_connections
-
-try:
-    TERMINAL_PROXY_HEADERS = JSONCodec.loads(os.getenv('TERMINAL_PROXY_HEADERS', '{}'))
+try:  # TERMINAL_PROXY_HEADERS is the former name, still read as a fallback.
+    MACHINE_PROXY_HEADERS = JSONCodec.loads(
+        os.getenv('MACHINE_PROXY_HEADERS') or os.getenv('TERMINAL_PROXY_HEADERS') or '{}'
+    )
 except Exception:
-    TERMINAL_PROXY_HEADERS = {}
+    MACHINE_PROXY_HEADERS = {}
 
 # Code Interpreter
 
@@ -917,6 +918,8 @@ DOCLING_SERVER_URL = os.getenv('DOCLING_SERVER_URL', 'http://docling:5001')
 
 DOCLING_API_KEY = os.getenv('DOCLING_API_KEY', '')
 
+DOCLING_API_TIMEOUT = os.getenv('DOCLING_API_TIMEOUT', '300')
+
 docling_params = os.getenv('DOCLING_PARAMS', '')
 try:
     docling_params = JSONCodec.loads(docling_params)
@@ -954,29 +957,42 @@ PADDLEOCR_VL_TOKEN = os.getenv('PADDLEOCR_VL_TOKEN', '')
 BYPASS_EMBEDDING_AND_RETRIEVAL = os.getenv('BYPASS_EMBEDDING_AND_RETRIEVAL', 'False').lower() == 'true'
 
 
-RAG_TOP_K = int(os.getenv('RAG_TOP_K', '10'))
-RAG_TOP_K_RERANKER = int(os.getenv('RAG_TOP_K_RERANKER', '10'))
-RAG_RELEVANCE_THRESHOLD = float(os.getenv('RAG_RELEVANCE_THRESHOLD', '0.0'))
-RAG_HYBRID_BM25_WEIGHT = float(os.getenv('RAG_HYBRID_BM25_WEIGHT', '0.5'))
+RETRIEVAL_TOP_K = int(os.getenv('RETRIEVAL_TOP_K', os.getenv('RAG_TOP_K', '10')))
+RERANKING_TOP_K = int(os.getenv('RERANKING_TOP_K', os.getenv('RAG_TOP_K_RERANKER', '10')))
+RETRIEVAL_RELEVANCE_THRESHOLD = float(
+    os.getenv('RETRIEVAL_RELEVANCE_THRESHOLD', os.getenv('RAG_RELEVANCE_THRESHOLD', '0.0'))
+)
+HYBRID_SEARCH_BM25_WEIGHT = float(os.getenv('HYBRID_SEARCH_BM25_WEIGHT', os.getenv('RAG_HYBRID_BM25_WEIGHT', '0.5')))
 
-ENABLE_RAG_HYBRID_SEARCH = os.getenv('ENABLE_RAG_HYBRID_SEARCH', '').lower() == 'true'
+ENABLE_HYBRID_SEARCH = os.getenv('ENABLE_HYBRID_SEARCH', os.getenv('ENABLE_RAG_HYBRID_SEARCH', '')).lower() == 'true'
 
-ENABLE_RAG_HYBRID_SEARCH_ENRICHED_TEXTS = (
-    os.getenv('ENABLE_RAG_HYBRID_SEARCH_ENRICHED_TEXTS', 'False').lower() == 'true'
+ENABLE_HYBRID_SEARCH_ENRICHED_TEXTS = (
+    os.getenv(
+        'ENABLE_HYBRID_SEARCH_ENRICHED_TEXTS', os.getenv('ENABLE_RAG_HYBRID_SEARCH_ENRICHED_TEXTS', 'False')
+    ).lower()
+    == 'true'
 )
 
-RAG_FULL_CONTEXT = os.getenv('RAG_FULL_CONTEXT', 'False').lower() == 'true'
-RAG_FULL_TEXT_CHAR_THRESHOLD = max(
+RETRIEVAL_FULL_CONTEXT = os.getenv('RETRIEVAL_FULL_CONTEXT', os.getenv('RAG_FULL_CONTEXT', 'False')).lower() == 'true'
+FULL_TEXT_THRESHOLD = max(
     0,
     int(
         os.getenv(
-            'RAG_FULL_TEXT_CHAR_THRESHOLD',
-            os.getenv('RAG_RETRIEVAL_CHAR_THRESHOLD', os.getenv('RAG_FULL_CONTEXT_CHAR_THRESHOLD', '50000')),
+            'FULL_TEXT_THRESHOLD',
+            os.getenv(
+                'RAG_FULL_TEXT_THRESHOLD',
+                os.getenv(
+                    'RAG_FULL_TEXT_CHAR_THRESHOLD',
+                    os.getenv('RAG_RETRIEVAL_CHAR_THRESHOLD', os.getenv('RAG_FULL_CONTEXT_CHAR_THRESHOLD', '50000')),
+                ),
+            ),
         )
     ),
 )
+FULL_TEXT_THRESHOLD_TYPE = os.getenv('FULL_TEXT_THRESHOLD_TYPE', os.getenv('RAG_FULL_TEXT_THRESHOLD_TYPE', ''))
 
-RAG_FILE_MAX_COUNT = int(os.getenv('RAG_FILE_MAX_COUNT')) if os.getenv('RAG_FILE_MAX_COUNT') else None
+FILE_MAX_COUNT = os.getenv('FILE_MAX_COUNT', os.getenv('RAG_FILE_MAX_COUNT'))
+FILE_MAX_COUNT = int(FILE_MAX_COUNT) if FILE_MAX_COUNT else None
 KNOWLEDGE_MAX_UPLOAD_COUNT = (
     int(os.getenv('KNOWLEDGE_MAX_UPLOAD_COUNT')) if os.getenv('KNOWLEDGE_MAX_UPLOAD_COUNT') else None
 )
@@ -989,11 +1005,14 @@ if KNOWLEDGE_MAX_FILE_COUNT is not None and KNOWLEDGE_MAX_FILE_COUNT <= 0:
 if KNOWLEDGE_MAX_FILE_SIZE is not None and KNOWLEDGE_MAX_FILE_SIZE <= 0:
     raise ValueError('KNOWLEDGE_MAX_FILE_SIZE must be a positive integer or unset')
 
-RAG_FILE_MAX_SIZE = int(os.getenv('RAG_FILE_MAX_SIZE')) if os.getenv('RAG_FILE_MAX_SIZE') else None
+FILE_MAX_SIZE = os.getenv('FILE_MAX_SIZE', os.getenv('RAG_FILE_MAX_SIZE'))
+FILE_MAX_SIZE = int(FILE_MAX_SIZE) if FILE_MAX_SIZE else None
 
 ENABLE_KNOWLEDGE_FILE_RETENTION = os.getenv('ENABLE_KNOWLEDGE_FILE_RETENTION', 'False').lower() == 'true'
 
-RAG_FILE_CONTENT_SEARCH_MAX_CHARS = int(os.getenv('RAG_FILE_CONTENT_SEARCH_MAX_CHARS', str(64 * 1024 * 1024)))
+FILE_CONTENT_SEARCH_MAX_CHARS = int(
+    os.getenv('FILE_CONTENT_SEARCH_MAX_CHARS', os.getenv('RAG_FILE_CONTENT_SEARCH_MAX_CHARS', str(64 * 1024 * 1024)))
+)
 
 FILE_IMAGE_COMPRESSION_WIDTH = (
     int(os.getenv('FILE_IMAGE_COMPRESSION_WIDTH')) if os.getenv('FILE_IMAGE_COMPRESSION_WIDTH') else None
@@ -1004,64 +1023,80 @@ FILE_IMAGE_COMPRESSION_HEIGHT = (
 )
 
 
-RAG_ALLOWED_FILE_EXTENSIONS = [
-    ext.strip() for ext in os.getenv('RAG_ALLOWED_FILE_EXTENSIONS', '').split(',') if ext.strip()
+ALLOWED_FILE_EXTENSIONS = [
+    ext.strip()
+    for ext in os.getenv('ALLOWED_FILE_EXTENSIONS', os.getenv('RAG_ALLOWED_FILE_EXTENSIONS', '')).split(',')
+    if ext.strip()
 ]
 
-RAG_EMBEDDING_ENGINE = os.getenv('RAG_EMBEDDING_ENGINE', '')
+EMBEDDING_ENGINE = os.getenv('EMBEDDING_ENGINE', os.getenv('RAG_EMBEDDING_ENGINE', ''))
 
 PDF_EXTRACT_IMAGES = os.getenv('PDF_EXTRACT_IMAGES', 'False').lower() == 'true'
 
 PDF_LOADER_MODE = os.getenv('PDF_LOADER_MODE', 'page')
 
-RAG_EMBEDDING_MODEL = os.getenv('RAG_EMBEDDING_MODEL', 'sentence-transformers/all-MiniLM-L6-v2')
-log.info('Embedding model set: %s', RAG_EMBEDDING_MODEL)
+EMBEDDING_MODEL = os.getenv(
+    'EMBEDDING_MODEL', os.getenv('RAG_EMBEDDING_MODEL', 'sentence-transformers/all-MiniLM-L6-v2')
+)
+log.info('Embedding model set: %s', EMBEDDING_MODEL)
 
-RAG_TOKENIZER_MODEL = os.getenv('RAG_TOKENIZER_MODEL', '')
+TOKENIZER_MODEL = os.getenv('TOKENIZER_MODEL', os.getenv('RAG_TOKENIZER_MODEL', ''))
 
-RAG_EMBEDDING_MODEL_AUTO_UPDATE = (
-    not OFFLINE_MODE and os.getenv('RAG_EMBEDDING_MODEL_AUTO_UPDATE', 'True').lower() == 'true'
+EMBEDDING_MODEL_AUTO_UPDATE = (
+    not OFFLINE_MODE
+    and os.getenv('EMBEDDING_MODEL_AUTO_UPDATE', os.getenv('RAG_EMBEDDING_MODEL_AUTO_UPDATE', 'True')).lower() == 'true'
 )
 
-RAG_EMBEDDING_MODEL_TRUST_REMOTE_CODE = os.getenv('RAG_EMBEDDING_MODEL_TRUST_REMOTE_CODE', 'True').lower() == 'true'
+EMBEDDING_MODEL_TRUST_REMOTE_CODE = (
+    os.getenv('EMBEDDING_MODEL_TRUST_REMOTE_CODE', os.getenv('RAG_EMBEDDING_MODEL_TRUST_REMOTE_CODE', 'True')).lower()
+    == 'true'
+)
 
-RAG_EMBEDDING_BATCH_SIZE = int(
-    os.getenv('RAG_EMBEDDING_BATCH_SIZE') or os.getenv('RAG_EMBEDDING_OPENAI_BATCH_SIZE', '1')
+EMBEDDING_BATCH_SIZE = int(
+    os.getenv('EMBEDDING_BATCH_SIZE')
+    or os.getenv('RAG_EMBEDDING_BATCH_SIZE')
+    or os.getenv('RAG_EMBEDDING_OPENAI_BATCH_SIZE', '1')
 )
 
 ENABLE_ASYNC_EMBEDDING = os.getenv('ENABLE_ASYNC_EMBEDDING', 'True').lower() == 'true'
 
-RAG_EMBEDDING_CONCURRENT_REQUESTS = int(os.getenv('RAG_EMBEDDING_CONCURRENT_REQUESTS', '0'))
-
-RAG_EMBEDDING_QUERY_PREFIX = os.getenv('RAG_EMBEDDING_QUERY_PREFIX', None)
-
-RAG_EMBEDDING_CONTENT_PREFIX = os.getenv('RAG_EMBEDDING_CONTENT_PREFIX', None)
-
-RAG_EMBEDDING_PREFIX_FIELD_NAME = os.getenv('RAG_EMBEDDING_PREFIX_FIELD_NAME', None)
-
-RAG_RERANKING_ENGINE = os.getenv('RAG_RERANKING_ENGINE', '')
-
-RAG_RERANKING_MODEL = os.getenv('RAG_RERANKING_MODEL', '')
-if RAG_RERANKING_MODEL != '':
-    log.info('Reranking model set: %s', RAG_RERANKING_MODEL)
-
-
-RAG_RERANKING_MODEL_AUTO_UPDATE = (
-    not OFFLINE_MODE and os.getenv('RAG_RERANKING_MODEL_AUTO_UPDATE', 'True').lower() == 'true'
+EMBEDDING_CONCURRENT_REQUESTS = int(
+    os.getenv('EMBEDDING_CONCURRENT_REQUESTS', os.getenv('RAG_EMBEDDING_CONCURRENT_REQUESTS', '0'))
 )
 
-RAG_RERANKING_MODEL_TRUST_REMOTE_CODE = os.getenv('RAG_RERANKING_MODEL_TRUST_REMOTE_CODE', 'True').lower() == 'true'
+EMBEDDING_QUERY_PREFIX = os.getenv('EMBEDDING_QUERY_PREFIX', os.getenv('RAG_EMBEDDING_QUERY_PREFIX'))
 
-RAG_RERANKING_BATCH_SIZE = int(os.getenv('RAG_RERANKING_BATCH_SIZE', '32'))
+EMBEDDING_CONTENT_PREFIX = os.getenv('EMBEDDING_CONTENT_PREFIX', os.getenv('RAG_EMBEDDING_CONTENT_PREFIX'))
 
-RAG_EXTERNAL_RERANKER_URL = os.getenv('RAG_EXTERNAL_RERANKER_URL', '')
+EMBEDDING_PREFIX_FIELD_NAME = os.getenv('EMBEDDING_PREFIX_FIELD_NAME', os.getenv('RAG_EMBEDDING_PREFIX_FIELD_NAME'))
 
-RAG_EXTERNAL_RERANKER_API_KEY = os.getenv('RAG_EXTERNAL_RERANKER_API_KEY', '')
+RERANKING_ENGINE = os.getenv('RERANKING_ENGINE', os.getenv('RAG_RERANKING_ENGINE', ''))
 
-RAG_EXTERNAL_RERANKER_TIMEOUT = os.getenv('RAG_EXTERNAL_RERANKER_TIMEOUT', '')
+RERANKING_MODEL = os.getenv('RERANKING_MODEL', os.getenv('RAG_RERANKING_MODEL', ''))
+if RERANKING_MODEL != '':
+    log.info('Reranking model set: %s', RERANKING_MODEL)
 
 
-RAG_TEXT_SPLITTER = os.getenv('RAG_TEXT_SPLITTER', '')
+RERANKING_MODEL_AUTO_UPDATE = (
+    not OFFLINE_MODE
+    and os.getenv('RERANKING_MODEL_AUTO_UPDATE', os.getenv('RAG_RERANKING_MODEL_AUTO_UPDATE', 'True')).lower() == 'true'
+)
+
+RERANKING_MODEL_TRUST_REMOTE_CODE = (
+    os.getenv('RERANKING_MODEL_TRUST_REMOTE_CODE', os.getenv('RAG_RERANKING_MODEL_TRUST_REMOTE_CODE', 'True')).lower()
+    == 'true'
+)
+
+RERANKING_BATCH_SIZE = int(os.getenv('RERANKING_BATCH_SIZE', os.getenv('RAG_RERANKING_BATCH_SIZE', '32')))
+
+EXTERNAL_RERANKER_URL = os.getenv('EXTERNAL_RERANKER_URL', os.getenv('RAG_EXTERNAL_RERANKER_URL', ''))
+
+EXTERNAL_RERANKER_API_KEY = os.getenv('EXTERNAL_RERANKER_API_KEY', os.getenv('RAG_EXTERNAL_RERANKER_API_KEY', ''))
+
+EXTERNAL_RERANKER_TIMEOUT = os.getenv('EXTERNAL_RERANKER_TIMEOUT', os.getenv('RAG_EXTERNAL_RERANKER_TIMEOUT', ''))
+
+
+TEXT_SPLITTER = os.getenv('TEXT_SPLITTER', os.getenv('RAG_TEXT_SPLITTER', ''))
 
 ENABLE_MARKDOWN_HEADER_TEXT_SPLITTER = os.getenv('ENABLE_MARKDOWN_HEADER_TEXT_SPLITTER', 'True').lower() == 'true'
 
@@ -1077,44 +1112,37 @@ CHUNK_MIN_SIZE_TARGET = int(os.getenv('CHUNK_MIN_SIZE_TARGET', '0'))
 
 CHUNK_OVERLAP = int(os.getenv('CHUNK_OVERLAP', '100'))
 
-DEFAULT_RAG_TEMPLATE = """### Task:
-Respond to the user query using the provided context, incorporating inline citations in the format [id] **only when the <source> tag includes an explicit id attribute** (e.g., <source id="1">).
+DEFAULT_RETRIEVAL_PROMPT_TEMPLATE = """Answer the user's message using the sources inside <context> below. They were retrieved automatically for this conversation and may be incomplete or irrelevant.
 
-### Guidelines:
-- If you don't know the answer, clearly state that.
-- If uncertain, ask the user for clarification.
-- Respond in the same language as the user's query.
-- If the context is unreadable or of poor quality, inform the user and provide the best possible answer.
-- If the answer isn't present in the context but you possess the knowledge, explain this to the user and provide the answer using your own understanding.
-- **Only include inline citations using [id] (e.g., [1], [2]) when the <source> tag includes an id attribute.**
-- Do not cite if the <source> tag does not contain an id attribute.
-- Do not use XML tags in your response.
-- Ensure citations are concise and directly related to the information provided.
+Cite a source where a statement rests on it, using its id in square brackets: "The warranty covers parts for two years [1]." Where its paragraphs start with markers like [1#4], cite the paragraph a statement comes from by copying its marker; for several, write them in a row: [1#4][1#5]. Use the plain id, like [1], when a statement is about the source as a whole or draws on many parts of it. For several sources, write [1][2]. Cite once per point, not after every sentence, and don't cite your own reasoning or general knowledge. Use only ids and markers that appear in the context. A <source> tag with nothing inside it labels the material just above it.
 
-### Example of Citation:
-If the user asks about a specific topic and the information is found in a source with a provided id attribute, the response should include the citation like in the following example:
-* "According to the study, the proposed method increases efficiency by 20% [1]."
-
-### Output:
-Provide a clear and direct response to the user's query, including inline citations in the format [id] only when the <source> tag with id attribute is present in the context.
+If the sources don't contain the answer, say so, then answer from your own knowledge if you can. If the context is unrelated to the message, ignore it. Reply in the user's language, and don't reproduce the <context> or <source> tags.
 
 <context>
 {{CONTEXT}}
 </context>
 """
 
-RAG_TEMPLATE = os.getenv('RAG_TEMPLATE', DEFAULT_RAG_TEMPLATE)
+RETRIEVAL_PROMPT_TEMPLATE = os.getenv(
+    'RETRIEVAL_PROMPT_TEMPLATE', os.getenv('RAG_TEMPLATE', DEFAULT_RETRIEVAL_PROMPT_TEMPLATE)
+)
 
-RAG_OPENAI_API_BASE_URL = os.getenv('RAG_OPENAI_API_BASE_URL', OPENAI_API_BASE_URL)
-RAG_OPENAI_API_KEY = os.getenv('RAG_OPENAI_API_KEY', OPENAI_API_KEY)
+EMBEDDING_OPENAI_API_BASE_URL = os.getenv(
+    'EMBEDDING_OPENAI_API_BASE_URL', os.getenv('RAG_OPENAI_API_BASE_URL', OPENAI_API_BASE_URL)
+)
+EMBEDDING_OPENAI_API_KEY = os.getenv('EMBEDDING_OPENAI_API_KEY', os.getenv('RAG_OPENAI_API_KEY', OPENAI_API_KEY))
 
-RAG_AZURE_OPENAI_BASE_URL = os.getenv('RAG_AZURE_OPENAI_BASE_URL', '')
-RAG_AZURE_OPENAI_API_KEY = os.getenv('RAG_AZURE_OPENAI_API_KEY', '')
-RAG_AZURE_OPENAI_API_VERSION = os.getenv('RAG_AZURE_OPENAI_API_VERSION', '')
+EMBEDDING_AZURE_OPENAI_BASE_URL = os.getenv(
+    'EMBEDDING_AZURE_OPENAI_BASE_URL', os.getenv('RAG_AZURE_OPENAI_BASE_URL', '')
+)
+EMBEDDING_AZURE_OPENAI_API_KEY = os.getenv('EMBEDDING_AZURE_OPENAI_API_KEY', os.getenv('RAG_AZURE_OPENAI_API_KEY', ''))
+EMBEDDING_AZURE_OPENAI_API_VERSION = os.getenv(
+    'EMBEDDING_AZURE_OPENAI_API_VERSION', os.getenv('RAG_AZURE_OPENAI_API_VERSION', '')
+)
 
-RAG_OLLAMA_BASE_URL = os.getenv('RAG_OLLAMA_BASE_URL', OLLAMA_BASE_URL)
+EMBEDDING_OLLAMA_BASE_URL = os.getenv('EMBEDDING_OLLAMA_BASE_URL', os.getenv('RAG_OLLAMA_BASE_URL', OLLAMA_BASE_URL))
 
-RAG_OLLAMA_API_KEY = os.getenv('RAG_OLLAMA_API_KEY', '')
+EMBEDDING_OLLAMA_API_KEY = os.getenv('EMBEDDING_OLLAMA_API_KEY', os.getenv('RAG_OLLAMA_API_KEY', ''))
 
 
 ENABLE_LOCAL_WEB_FETCH = (
@@ -1562,6 +1590,14 @@ except JSONCodec.JSONDecodeError:
 
 IMAGES_EDIT_COMFYUI_WORKFLOW_NODES = images_edit_comfyui_workflow_nodes
 
+# Videos
+
+ENABLE_VIDEO_GENERATION = os.getenv('ENABLE_VIDEO_GENERATION', '').lower() == 'true'
+
+# How long to wait for a video job to finish, and how often to check on it.
+VIDEO_GENERATION_TIMEOUT = int(os.getenv('VIDEO_GENERATION_TIMEOUT', '900'))
+VIDEO_GENERATION_POLL_INTERVAL = float(os.getenv('VIDEO_GENERATION_POLL_INTERVAL', '5'))
+
 # Audio
 
 # Transcription
@@ -1864,7 +1900,25 @@ USER_PERMISSIONS_NOTES_ALLOW_PUBLIC_SHARING = (
     os.getenv('USER_PERMISSIONS_NOTES_ALLOW_PUBLIC_SHARING', 'False').lower() == 'true'
 )
 
+USER_PERMISSIONS_CANVAS_ALLOW_SHARING = os.getenv('USER_PERMISSIONS_CANVAS_ALLOW_SHARING', 'False').lower() == 'true'
+
+USER_PERMISSIONS_CANVAS_ALLOW_PUBLIC_SHARING = (
+    os.getenv('USER_PERMISSIONS_CANVAS_ALLOW_PUBLIC_SHARING', 'False').lower() == 'true'
+)
+
+USER_PERMISSIONS_ARTIFACTS_ALLOW_SHARING = (
+    os.getenv('USER_PERMISSIONS_ARTIFACTS_ALLOW_SHARING', 'False').lower() == 'true'
+)
+
+USER_PERMISSIONS_ARTIFACTS_ALLOW_PUBLIC_SHARING = (
+    os.getenv('USER_PERMISSIONS_ARTIFACTS_ALLOW_PUBLIC_SHARING', 'False').lower() == 'true'
+)
+
 USER_PERMISSIONS_FOLDERS_ALLOW_SHARING = os.getenv('USER_PERMISSIONS_FOLDERS_ALLOW_SHARING', 'False').lower() == 'true'
+
+USER_PERMISSIONS_AUTOMATIONS_ALLOW_SHARING = (
+    os.getenv('USER_PERMISSIONS_AUTOMATIONS_ALLOW_SHARING', 'False').lower() == 'true'
+)
 
 
 USER_PERMISSIONS_CALENDAR_ALLOW_PUBLIC_SHARING = (
@@ -1876,6 +1930,9 @@ USER_PERMISSIONS_ACCESS_GRANTS_ALLOW_USERS = (
 )
 USER_PERMISSIONS_ACCESS_GRANTS_ALLOW_GROUPS = (
     os.getenv('USER_PERMISSIONS_ACCESS_GRANTS_ALLOW_GROUPS', 'True').lower() == 'true'
+)
+USER_PERMISSIONS_ACCESS_GRANTS_ALLOW_TEAMS = (
+    os.getenv('USER_PERMISSIONS_ACCESS_GRANTS_ALLOW_TEAMS', 'True').lower() == 'true'
 )
 
 
@@ -1936,14 +1993,15 @@ USER_PERMISSIONS_CHAT_TEMPORARY_ENFORCED = (
 )
 
 
-USER_PERMISSIONS_FEATURES_DIRECT_TOOL_SERVERS = (
-    os.getenv('USER_PERMISSIONS_FEATURES_DIRECT_TOOL_SERVERS', 'False').lower() == 'true'
-)
-
 USER_PERMISSIONS_FEATURES_WEB_SEARCH = os.getenv('USER_PERMISSIONS_FEATURES_WEB_SEARCH', 'True').lower() == 'true'
 
 USER_PERMISSIONS_FEATURES_IMAGE_GENERATION = (
     os.getenv('USER_PERMISSIONS_FEATURES_IMAGE_GENERATION', 'True').lower() == 'true'
+)
+
+# Off by default: video costs far more per request than images.
+USER_PERMISSIONS_FEATURES_VIDEO_GENERATION = (
+    os.getenv('USER_PERMISSIONS_FEATURES_VIDEO_GENERATION', 'False').lower() == 'true'
 )
 
 USER_PERMISSIONS_FEATURES_CODE_INTERPRETER = (
@@ -1954,7 +2012,13 @@ USER_PERMISSIONS_FEATURES_FOLDERS = os.getenv('USER_PERMISSIONS_FEATURES_FOLDERS
 
 USER_PERMISSIONS_FEATURES_NOTES = os.getenv('USER_PERMISSIONS_FEATURES_NOTES', 'True').lower() == 'true'
 
+USER_PERMISSIONS_FEATURES_CANVAS = os.getenv('USER_PERMISSIONS_FEATURES_CANVAS', 'True').lower() == 'true'
+
+USER_PERMISSIONS_FEATURES_ARTIFACTS = os.getenv('USER_PERMISSIONS_FEATURES_ARTIFACTS', 'True').lower() == 'true'
+
 USER_PERMISSIONS_FEATURES_CHANNELS = os.getenv('USER_PERMISSIONS_FEATURES_CHANNELS', 'True').lower() == 'true'
+
+USER_PERMISSIONS_FEATURES_TEAMS = os.getenv('USER_PERMISSIONS_FEATURES_TEAMS', 'False').lower() == 'true'
 
 USER_PERMISSIONS_FEATURES_ENCRYPTED_CHANNELS = (
     os.getenv('USER_PERMISSIONS_FEATURES_ENCRYPTED_CHANNELS', 'False').lower() == 'true'
@@ -1964,6 +2028,8 @@ USER_PERMISSIONS_FEATURES_API_KEYS = os.getenv('USER_PERMISSIONS_FEATURES_API_KE
 
 USER_PERMISSIONS_FEATURES_MEMORIES = os.getenv('USER_PERMISSIONS_FEATURES_MEMORIES', 'True').lower() == 'true'
 
+USER_PERMISSIONS_FEATURES_SUBAGENTS = os.getenv('USER_PERMISSIONS_FEATURES_SUBAGENTS', 'True').lower() == 'true'
+
 USER_PERMISSIONS_FEATURES_AUTOMATIONS = os.getenv('USER_PERMISSIONS_FEATURES_AUTOMATIONS', 'False').lower() == 'true'
 
 USER_PERMISSIONS_FEATURES_CALENDAR = os.getenv('USER_PERMISSIONS_FEATURES_CALENDAR', 'True').lower() == 'true'
@@ -1971,6 +2037,8 @@ USER_PERMISSIONS_FEATURES_CALENDAR = os.getenv('USER_PERMISSIONS_FEATURES_CALEND
 USER_PERMISSIONS_FEATURES_USER_WEBHOOKS = (
     os.getenv('USER_PERMISSIONS_FEATURES_USER_WEBHOOKS', 'False').lower() == 'true'
 )
+
+USER_PERMISSIONS_FEATURES_TETHER = os.getenv('USER_PERMISSIONS_FEATURES_TETHER', 'True').lower() == 'true'
 
 
 USER_PERMISSIONS_SETTINGS_INTERFACE = os.getenv('USER_PERMISSIONS_SETTINGS_INTERFACE', 'True').lower() == 'true'
@@ -2006,7 +2074,12 @@ DEFAULT_USER_PERMISSIONS = {
         'public_skills': USER_PERMISSIONS_WORKSPACE_SKILLS_ALLOW_PUBLIC_SHARING,
         'notes': USER_PERMISSIONS_NOTES_ALLOW_SHARING,
         'public_notes': USER_PERMISSIONS_NOTES_ALLOW_PUBLIC_SHARING,
+        'canvas': USER_PERMISSIONS_CANVAS_ALLOW_SHARING,
+        'public_canvas': USER_PERMISSIONS_CANVAS_ALLOW_PUBLIC_SHARING,
+        'artifacts': USER_PERMISSIONS_ARTIFACTS_ALLOW_SHARING,
+        'public_artifacts': USER_PERMISSIONS_ARTIFACTS_ALLOW_PUBLIC_SHARING,
         'folders': USER_PERMISSIONS_FOLDERS_ALLOW_SHARING,
+        'automations': USER_PERMISSIONS_AUTOMATIONS_ALLOW_SHARING,
         'public_chats': USER_PERMISSIONS_CHAT_ALLOW_PUBLIC_SHARING,
         'open_chats': USER_PERMISSIONS_CHAT_ALLOW_OPEN_SHARING,
         'public_calendars': USER_PERMISSIONS_CALENDAR_ALLOW_PUBLIC_SHARING,
@@ -2014,6 +2087,7 @@ DEFAULT_USER_PERMISSIONS = {
     'access_grants': {
         'allow_users': USER_PERMISSIONS_ACCESS_GRANTS_ALLOW_USERS,
         'allow_groups': USER_PERMISSIONS_ACCESS_GRANTS_ALLOW_GROUPS,
+        'allow_teams': USER_PERMISSIONS_ACCESS_GRANTS_ALLOW_TEAMS,
     },
     'chat': {
         'controls': USER_PERMISSIONS_CHAT_CONTROLS,
@@ -2043,18 +2117,23 @@ DEFAULT_USER_PERMISSIONS = {
         # General features
         'api_keys': USER_PERMISSIONS_FEATURES_API_KEYS,
         'notes': USER_PERMISSIONS_FEATURES_NOTES,
+        'canvas': USER_PERMISSIONS_FEATURES_CANVAS,
+        'artifacts': USER_PERMISSIONS_FEATURES_ARTIFACTS,
         'folders': USER_PERMISSIONS_FEATURES_FOLDERS,
         'channels': USER_PERMISSIONS_FEATURES_CHANNELS,
+        'teams': USER_PERMISSIONS_FEATURES_TEAMS,
         'encrypted_channels': USER_PERMISSIONS_FEATURES_ENCRYPTED_CHANNELS,
-        'direct_tool_servers': USER_PERMISSIONS_FEATURES_DIRECT_TOOL_SERVERS,
         # Chat features
         'web_search': USER_PERMISSIONS_FEATURES_WEB_SEARCH,
         'image_generation': USER_PERMISSIONS_FEATURES_IMAGE_GENERATION,
+        'video_generation': USER_PERMISSIONS_FEATURES_VIDEO_GENERATION,
         'code_interpreter': USER_PERMISSIONS_FEATURES_CODE_INTERPRETER,
         'memories': USER_PERMISSIONS_FEATURES_MEMORIES,
+        'subagents': USER_PERMISSIONS_FEATURES_SUBAGENTS,
         'automations': USER_PERMISSIONS_FEATURES_AUTOMATIONS,
         'calendar': USER_PERMISSIONS_FEATURES_CALENDAR,
         'webhooks': USER_PERMISSIONS_FEATURES_USER_WEBHOOKS,
+        'tether': USER_PERMISSIONS_FEATURES_TETHER,
     },
     'settings': {
         'interface': USER_PERMISSIONS_SETTINGS_INTERFACE,
@@ -2081,7 +2160,27 @@ VIEW_CHAT_MAX_CHARS = int(os.environ['VIEW_CHAT_MAX_CHARS']) if os.getenv('VIEW_
 if VIEW_CHAT_MAX_CHARS is not None and VIEW_CHAT_MAX_CHARS <= 0:
     raise ValueError('VIEW_CHAT_MAX_CHARS must be a positive integer or unset')
 
+# 0 disables the limit.
+TOOL_OUTPUT_MAX_CHARS = int(os.getenv('TOOL_OUTPUT_MAX_CHARS') or 100_000) or None
+if TOOL_OUTPUT_MAX_CHARS is not None and TOOL_OUTPUT_MAX_CHARS < 0:
+    raise ValueError('TOOL_OUTPUT_MAX_CHARS must be a positive integer, or 0 for no limit')
+
+# Run workspace tools in a sandbox instead of the server process.
+ENABLE_TOOL_SANDBOX = os.getenv('ENABLE_TOOL_SANDBOX', 'False').lower() == 'true'
+TOOL_SANDBOX_ENGINE = os.getenv('TOOL_SANDBOX_ENGINE', 'monty').lower()
+# An unknown engine must not fall back to exec and leave tools unsandboxed.
+if TOOL_SANDBOX_ENGINE not in ('monty',):
+    raise ValueError(f'Unknown TOOL_SANDBOX_ENGINE: {TOOL_SANDBOX_ENGINE}')
+
 ENABLE_CHANNELS = os.getenv('ENABLE_CHANNELS', 'False').lower() == 'true'
+
+ENABLE_TEAMS = os.getenv('ENABLE_TEAMS', 'False').lower() == 'true'
+
+ENABLE_TASKS = os.getenv('ENABLE_TASKS', 'False').lower() == 'true'
+
+ENABLE_CANVAS = os.getenv('ENABLE_CANVAS', 'True').lower() == 'true'
+
+ENABLE_ARTIFACTS = os.getenv('ENABLE_ARTIFACTS', 'True').lower() == 'true'
 
 ENABLE_ENCRYPTED_CHANNELS = os.getenv('ENABLE_ENCRYPTED_CHANNELS', 'False').lower() == 'true'
 
@@ -2090,11 +2189,16 @@ ENABLE_APPS = os.getenv('ENABLE_APPS', 'False').lower() == 'true'
 CHANNEL_MODEL_RESPONSE_MODE = os.getenv('CHANNEL_MODEL_RESPONSE_MODE', 'thread')
 
 ENABLE_CALENDAR = os.getenv('ENABLE_CALENDAR', 'True').lower() == 'true'
+ENABLE_CALENDAR_SUBSCRIPTIONS = os.getenv('ENABLE_CALENDAR_SUBSCRIPTIONS', 'True').lower() == 'true'
+ENABLE_CALENDAR_PUBLISHING = os.getenv('ENABLE_CALENDAR_PUBLISHING', 'True').lower() == 'true'
+ENABLE_CALENDAR_CALDAV = os.getenv('ENABLE_CALENDAR_CALDAV', 'True').lower() == 'true'
 
 ENABLE_AUTOMATIONS = os.getenv('ENABLE_AUTOMATIONS', 'True').lower() == 'true'
+ENABLE_AUTOMATION_WEBHOOKS = os.getenv('ENABLE_AUTOMATION_WEBHOOKS', 'True').lower() == 'true'
+
+ENABLE_TETHER = os.getenv('ENABLE_TETHER', 'True').lower() == 'true'
 
 ENABLE_SUBAGENTS = os.getenv('ENABLE_SUBAGENTS', 'False').lower() == 'true'
-SUBAGENTS_BACKGROUND_ENABLED = os.getenv('SUBAGENTS_BACKGROUND_ENABLED', 'False').lower() == 'true'
 # Leave empty for unlimited.
 SUBAGENTS_MAX_CONCURRENT = os.getenv('SUBAGENTS_MAX_CONCURRENT', '')
 SUBAGENTS_MAX_CONCURRENT = int(SUBAGENTS_MAX_CONCURRENT) if SUBAGENTS_MAX_CONCURRENT else None
@@ -2105,12 +2209,22 @@ SUBAGENTS_MAX_ITERATIONS = int(SUBAGENTS_MAX_ITERATIONS) if SUBAGENTS_MAX_ITERAT
 SUBAGENTS_MAX_OUTPUT = os.getenv('SUBAGENTS_MAX_OUTPUT', '')
 SUBAGENTS_MAX_OUTPUT = int(SUBAGENTS_MAX_OUTPUT) if SUBAGENTS_MAX_OUTPUT else None
 SUBAGENTS_SYSTEM_PROMPT = os.getenv('SUBAGENTS_SYSTEM_PROMPT', '')
+SUBAGENTS_MODEL_IDS = [
+    model_id.strip() for model_id in os.getenv('SUBAGENTS_MODEL_IDS', '').split(',') if model_id.strip()
+]
 
 AUTOMATION_MAX_COUNT = os.getenv('AUTOMATION_MAX_COUNT', '')
 
 AUTOMATION_MIN_INTERVAL = os.getenv('AUTOMATION_MIN_INTERVAL', '')
 
+# Leave empty for unlimited.
+AUTOMATION_MAX_CONCURRENT = os.getenv('AUTOMATION_MAX_CONCURRENT', '')
+AUTOMATION_MAX_CONCURRENT = int(AUTOMATION_MAX_CONCURRENT) if AUTOMATION_MAX_CONCURRENT else None
+
 AUTOMATION_AUTH_TOKEN_EXPIRES_IN = os.getenv('AUTOMATION_AUTH_TOKEN_EXPIRES_IN', '1h')
+
+# Seconds a code automation may compute per run, not counting time waiting on tools.
+AUTOMATION_CODE_TIMEOUT = int(os.getenv('AUTOMATION_CODE_TIMEOUT', '30'))
 
 ENABLE_COMMENTS = os.getenv('ENABLE_COMMENTS', 'False').lower() == 'true'
 ENABLE_NOTIFICATIONS = os.getenv('ENABLE_NOTIFICATIONS', 'True').lower() == 'true'
@@ -2119,31 +2233,15 @@ ENABLE_NOTES = os.getenv('ENABLE_NOTES', 'True').lower() == 'true'
 
 ENABLE_USER_STATUS = os.getenv('ENABLE_USER_STATUS', 'True').lower() == 'true'
 
-ENABLE_EVALUATION_ARENA_MODELS = os.getenv('ENABLE_EVALUATION_ARENA_MODELS', 'False').lower() == 'true'
 try:
-    evaluation_arena_models = JSONCodec.loads(os.getenv('EVALUATION_ARENA_MODELS', '[]'))
-    if not isinstance(evaluation_arena_models, list) or not all(
-        isinstance(model, dict) for model in evaluation_arena_models
-    ):
-        raise ValueError('EVALUATION_ARENA_MODELS must be a JSON list of objects')
+    router_models = JSONCodec.loads(os.getenv('ROUTER_MODELS', '[]'))
+    if not isinstance(router_models, list) or not all(isinstance(model, dict) for model in router_models):
+        raise ValueError('ROUTER_MODELS must be a JSON list of objects')
 except Exception as e:
-    log.exception(f'Error loading EVALUATION_ARENA_MODELS: {e}')
-    evaluation_arena_models = []
+    log.exception(f'Error loading ROUTER_MODELS: {e}')
+    router_models = []
 
-EVALUATION_ARENA_MODELS = evaluation_arena_models
-
-DEFAULT_ARENA_MODEL = {
-    'id': 'arena-model',
-    'name': 'Arena Model',
-    'meta': {
-        # LICENSE covers this Open WebUI fallback logo.
-        # Do not alter, remove, obscure, or replace it except as LICENSE permits:
-        # https://docs.openwebui.com/license.
-        'profile_image_url': '/favicon.png',
-        'description': 'Submit your questions to anonymous AI chatbots and vote on the best response.',
-        'model_ids': None,
-    },
-}
+ROUTER_MODELS = router_models
 
 WEBHOOK_URL = os.getenv('WEBHOOK_URL', '')
 
@@ -2177,6 +2275,9 @@ if THREAD_POOL_SIZE is not None and isinstance(THREAD_POOL_SIZE, str):
     except ValueError:
         log.warning(f'THREAD_POOL_SIZE is not a valid integer: {THREAD_POOL_SIZE}. Defaulting to None.')
         THREAD_POOL_SIZE = None
+
+MALLOC_RELEASE_THRESHOLD = int(os.getenv('MALLOC_RELEASE_THRESHOLD', str(1024 * 1024)))
+MALLOC_TRIM_INTERVAL = int(os.getenv('MALLOC_TRIM_INTERVAL', '30'))
 
 
 def validate_cors_origin(origin):
@@ -2243,17 +2344,18 @@ ADMIN_EMAIL = os.getenv('ADMIN_EMAIL', None)
 # Tasks
 
 
-TASK_MODEL = os.getenv('TASK_MODEL', '')
+# SYSTEM MODEL (formerly Task Model: stored rows are renamed on load; the TASK_MODEL* variables are fallbacks)
+SYSTEM_MODEL = os.getenv('SYSTEM_MODEL') or os.getenv('TASK_MODEL', '')
 
-TASK_MODEL_EXTERNAL = os.getenv('TASK_MODEL_EXTERNAL', '')
+SYSTEM_MODEL_EXTERNAL = os.getenv('SYSTEM_MODEL_EXTERNAL') or os.getenv('TASK_MODEL_EXTERNAL', '')
 
 try:
-    task_model_params = JSONCodec.loads(os.getenv('TASK_MODEL_PARAMS', '{}'))
+    system_model_params = JSONCodec.loads(os.getenv('SYSTEM_MODEL_PARAMS') or os.getenv('TASK_MODEL_PARAMS', '{}'))
 except Exception as e:
-    log.exception(f'Error loading TASK_MODEL_PARAMS: {e}')
-    task_model_params = {}
+    log.exception(f'Error loading SYSTEM_MODEL_PARAMS: {e}')
+    system_model_params = {}
 
-TASK_MODEL_PARAMS = task_model_params
+SYSTEM_MODEL_PARAMS = system_model_params
 
 CONTEXT_COMPACTION_MODEL = os.getenv('CONTEXT_COMPACTION_MODEL', '')
 
@@ -2283,6 +2385,8 @@ CONTEXT_COMPACTION_RETENTION_PERCENTAGE = min(
 
 CONTEXT_COMPACTION_PROMPT_TEMPLATE = os.getenv('CONTEXT_COMPACTION_PROMPT_TEMPLATE', '')
 
+VISUALIZATION_PROMPT_TEMPLATE = os.getenv('VISUALIZATION_PROMPT_TEMPLATE', '')
+
 ENABLE_TOOL_SEARCH = os.getenv('ENABLE_TOOL_SEARCH', 'False').lower() == 'true'
 TOOL_SEARCH_ENGINE = os.getenv('TOOL_SEARCH_ENGINE', 'bm25')
 TOOL_SEARCH_DECISIONS_API_BASE_URL = os.getenv('TOOL_SEARCH_DECISIONS_API_BASE_URL', 'https://api.openai.com/v1')
@@ -2290,6 +2394,7 @@ TOOL_SEARCH_DECISIONS_API_KEY = os.getenv('TOOL_SEARCH_DECISIONS_API_KEY', '')
 TOOL_SEARCH_DECISIONS_MODEL = os.getenv('TOOL_SEARCH_DECISIONS_MODEL', 'gpt-6-luna')
 TOOL_SEARCH_DECISIONS_THRESHOLD = float(os.getenv('TOOL_SEARCH_DECISIONS_THRESHOLD', '0.5'))
 TOOL_SEARCH_DECISIONS_PROMPT = os.getenv('TOOL_SEARCH_DECISIONS_PROMPT', '')
+TOOL_SEARCH_STRUCTURED_OUTPUTS_MODEL = os.getenv('TOOL_SEARCH_STRUCTURED_OUTPUTS_MODEL', '')
 
 TOOL_SEARCH_DEFER_THRESHOLD = int(os.getenv('TOOL_SEARCH_DEFER_THRESHOLD', '400'))
 
@@ -2298,6 +2403,16 @@ TOOL_SEARCH_ALWAYS_LOADED = [
 ]
 
 TOOL_SEARCH_DEFER_BUILTIN_TOOLS = os.getenv('TOOL_SEARCH_DEFER_BUILTIN_TOOLS', 'True').lower() == 'true'
+
+# Listing deferred tools in the system prompt helps models find them, but the prompt then changes
+# (and the provider prompt cache is invalidated) whenever the set of deferred tools changes.
+TOOL_SEARCH_LIST_TOOLS = os.getenv('TOOL_SEARCH_LIST_TOOLS', 'True').lower() == 'true'
+
+# Adds the run_program builtin: the model writes a Python program that calls its tools,
+# and only what the program prints returns to the conversation.
+ENABLE_PROGRAMMATIC_TOOL_CALLING = os.getenv('ENABLE_PROGRAMMATIC_TOOL_CALLING', 'False').lower() == 'true'
+# Seconds a program may compute, not counting time waiting on tools. Same sandbox and default as code automations.
+PROGRAMMATIC_TOOL_CALLING_TIMEOUT = int(os.getenv('PROGRAMMATIC_TOOL_CALLING_TIMEOUT', '30'))
 
 TITLE_GENERATION_PROMPT_TEMPLATE = os.getenv('TITLE_GENERATION_PROMPT_TEMPLATE', '')
 
@@ -2693,6 +2808,16 @@ FEISHU_OAUTH_SCOPE = os.getenv('FEISHU_OAUTH_SCOPE', 'contact:user.base:readonly
 
 FEISHU_REDIRECT_URI = os.getenv('FEISHU_REDIRECT_URI', '')
 
+SAML_IDP_METADATA_URL = os.getenv('SAML_IDP_METADATA_URL', '')
+
+SAML_SP_ENTITY_ID = os.getenv('SAML_SP_ENTITY_ID', '')
+
+SAML_SP_CERT = os.getenv('SAML_SP_CERT', '')
+
+SAML_SP_PRIVATE_KEY = os.getenv('SAML_SP_PRIVATE_KEY', '')
+
+SAML_PROVIDER_NAME = os.getenv('SAML_PROVIDER_NAME', 'SSO')
+
 ENABLE_OAUTH_ROLE_MANAGEMENT = os.getenv('ENABLE_OAUTH_ROLE_MANAGEMENT', 'False').lower() == 'true'
 
 ENABLE_OAUTH_GROUP_MANAGEMENT = os.getenv('ENABLE_OAUTH_GROUP_MANAGEMENT', 'False').lower() == 'true'
@@ -2899,6 +3024,13 @@ async def load_oauth_providers():
             'sub_claim': 'user_id',
         }
 
+    # The SAML routes are mounted only when the env var is set (see main.py)
+    if SAML_IDP_METADATA_URL and config.get('oauth.saml.idp_metadata_url'):
+        OAUTH_PROVIDERS['saml'] = {
+            'name': config.get('oauth.saml.provider_name'),
+            'protocol': 'saml',
+        }
+
     configured_providers = []
     if google_client_id:
         configured_providers.append('Google')
@@ -2963,8 +3095,9 @@ DEFAULT_CONFIG = {
     'skills.content_max_chars': SKILL_CONTENT_MAX_CHARS,
     'skills.preview_max_chars': SKILL_PREVIEW_MAX_CHARS,
     'chats.view_max_chars': VIEW_CHAT_MAX_CHARS,
-    'direct.enable': ENABLE_DIRECT_CONNECTIONS,
-    'direct.integrations.enable': ENABLE_DIRECT_INTEGRATIONS,
+    'tools.output_max_chars': TOOL_OUTPUT_MAX_CHARS,
+    'tools.sandbox.enable': ENABLE_TOOL_SANDBOX,
+    'tools.sandbox.engine': TOOL_SANDBOX_ENGINE,
     'ollama.enable': ENABLE_OLLAMA_API,
     'ollama.base_urls': OLLAMA_BASE_URLS,
     'ollama.api_configs': OLLAMA_API_CONFIGS,
@@ -2975,7 +3108,7 @@ DEFAULT_CONFIG = {
     'models.base_models_cache': ENABLE_BASE_MODELS_CACHE,
     'tool_server.connections': TOOL_SERVER_CONNECTIONS,
     'oauth.client.timeout': OAUTH_CLIENT_TIMEOUT,
-    'terminal_server.connections': TERMINAL_SERVER_CONNECTIONS,
+    'machines.connections': MACHINE_CONNECTIONS,
     'code_execution.enable': ENABLE_CODE_EXECUTION,
     'code_execution.engine': CODE_EXECUTION_ENGINE,
     'code_execution.jupyter.url': CODE_EXECUTION_JUPYTER_URL,
@@ -3029,6 +3162,7 @@ DEFAULT_CONFIG = {
     'rag.tika_server_version': TIKA_SERVER_VERSION,
     'rag.docling_server_url': DOCLING_SERVER_URL,
     'rag.docling_api_key': DOCLING_API_KEY,
+    'rag.docling_api_timeout': DOCLING_API_TIMEOUT,
     'rag.docling_params': DOCLING_PARAMS,
     'rag.document_intelligence_endpoint': DOCUMENT_INTELLIGENCE_ENDPOINT,
     'rag.document_intelligence_key': DOCUMENT_INTELLIGENCE_KEY,
@@ -3040,53 +3174,54 @@ DEFAULT_CONFIG = {
     'rag.paddleocr_vl_base_url': PADDLEOCR_VL_BASE_URL,
     'rag.paddleocr_vl_token': PADDLEOCR_VL_TOKEN,
     'rag.bypass_embedding_and_retrieval': BYPASS_EMBEDDING_AND_RETRIEVAL,
-    'rag.top_k': RAG_TOP_K,
-    'rag.top_k_reranker': RAG_TOP_K_RERANKER,
-    'rag.relevance_threshold': RAG_RELEVANCE_THRESHOLD,
-    'rag.hybrid_bm25_weight': RAG_HYBRID_BM25_WEIGHT,
-    'rag.enable_hybrid_search': ENABLE_RAG_HYBRID_SEARCH,
-    'rag.enable_hybrid_search_enriched_texts': ENABLE_RAG_HYBRID_SEARCH_ENRICHED_TEXTS,
-    'rag.full_context': RAG_FULL_CONTEXT,
+    'rag.top_k': RETRIEVAL_TOP_K,
+    'rag.top_k_reranker': RERANKING_TOP_K,
+    'rag.relevance_threshold': RETRIEVAL_RELEVANCE_THRESHOLD,
+    'rag.hybrid_bm25_weight': HYBRID_SEARCH_BM25_WEIGHT,
+    'rag.enable_hybrid_search': ENABLE_HYBRID_SEARCH,
+    'rag.enable_hybrid_search_enriched_texts': ENABLE_HYBRID_SEARCH_ENRICHED_TEXTS,
+    'rag.full_context': RETRIEVAL_FULL_CONTEXT,
     # Retain the stored key so renaming the setting preserves saved thresholds.
-    'rag.full_context_char_threshold': RAG_FULL_TEXT_CHAR_THRESHOLD,
-    'rag.file.max_count': RAG_FILE_MAX_COUNT,
+    'rag.full_context_char_threshold': FULL_TEXT_THRESHOLD,
+    'rag.full_text_threshold_type': FULL_TEXT_THRESHOLD_TYPE,
+    'rag.file.max_count': FILE_MAX_COUNT,
     'knowledge.max_upload_count': KNOWLEDGE_MAX_UPLOAD_COUNT,
     'knowledge.max_file_count': KNOWLEDGE_MAX_FILE_COUNT,
     'knowledge.max_file_size': KNOWLEDGE_MAX_FILE_SIZE,
-    'rag.file.max_size': RAG_FILE_MAX_SIZE,
+    'rag.file.max_size': FILE_MAX_SIZE,
     'file.image_compression_width': FILE_IMAGE_COMPRESSION_WIDTH,
     'file.image_compression_height': FILE_IMAGE_COMPRESSION_HEIGHT,
-    'rag.file.allowed_extensions': RAG_ALLOWED_FILE_EXTENSIONS,
-    'rag.embedding_engine': RAG_EMBEDDING_ENGINE,
+    'rag.file.allowed_extensions': ALLOWED_FILE_EXTENSIONS,
+    'rag.embedding_engine': EMBEDDING_ENGINE,
     'rag.pdf_extract_images': PDF_EXTRACT_IMAGES,
     'rag.pdf_loader_mode': PDF_LOADER_MODE,
-    'rag.embedding_model': RAG_EMBEDDING_MODEL,
-    'rag.tokenizer_model': RAG_TOKENIZER_MODEL,
-    'rag.embedding_batch_size': RAG_EMBEDDING_BATCH_SIZE,
-    'rag.embedding_query_prefix': RAG_EMBEDDING_QUERY_PREFIX,
-    'rag.embedding_content_prefix': RAG_EMBEDDING_CONTENT_PREFIX,
+    'rag.embedding_model': EMBEDDING_MODEL,
+    'rag.tokenizer_model': TOKENIZER_MODEL,
+    'rag.embedding_batch_size': EMBEDDING_BATCH_SIZE,
+    'rag.embedding_query_prefix': EMBEDDING_QUERY_PREFIX,
+    'rag.embedding_content_prefix': EMBEDDING_CONTENT_PREFIX,
     'rag.enable_async_embedding': ENABLE_ASYNC_EMBEDDING,
-    'rag.embedding_concurrent_requests': RAG_EMBEDDING_CONCURRENT_REQUESTS,
-    'rag.reranking_engine': RAG_RERANKING_ENGINE,
-    'rag.reranking_model': RAG_RERANKING_MODEL,
-    'rag.reranking_batch_size': RAG_RERANKING_BATCH_SIZE,
-    'rag.external_reranker_url': RAG_EXTERNAL_RERANKER_URL,
-    'rag.external_reranker_api_key': RAG_EXTERNAL_RERANKER_API_KEY,
-    'rag.external_reranker_timeout': RAG_EXTERNAL_RERANKER_TIMEOUT,
-    'rag.text_splitter': RAG_TEXT_SPLITTER,
+    'rag.embedding_concurrent_requests': EMBEDDING_CONCURRENT_REQUESTS,
+    'rag.reranking_engine': RERANKING_ENGINE,
+    'rag.reranking_model': RERANKING_MODEL,
+    'rag.reranking_batch_size': RERANKING_BATCH_SIZE,
+    'rag.external_reranker_url': EXTERNAL_RERANKER_URL,
+    'rag.external_reranker_api_key': EXTERNAL_RERANKER_API_KEY,
+    'rag.external_reranker_timeout': EXTERNAL_RERANKER_TIMEOUT,
+    'rag.text_splitter': TEXT_SPLITTER,
     'rag.enable_markdown_header_text_splitter': ENABLE_MARKDOWN_HEADER_TEXT_SPLITTER,
     'rag.tiktoken_encoding_name': TIKTOKEN_ENCODING_NAME,
     'rag.chunk_size': CHUNK_SIZE,
     'rag.chunk_min_size_target': CHUNK_MIN_SIZE_TARGET,
     'rag.chunk_overlap': CHUNK_OVERLAP,
-    'rag.template': RAG_TEMPLATE,
-    'rag.openai.api_base_url': RAG_OPENAI_API_BASE_URL,
-    'rag.openai.api_key': RAG_OPENAI_API_KEY,
-    'rag.azure_openai.base_url': RAG_AZURE_OPENAI_BASE_URL,
-    'rag.azure_openai.api_key': RAG_AZURE_OPENAI_API_KEY,
-    'rag.azure_openai.api_version': RAG_AZURE_OPENAI_API_VERSION,
-    'rag.ollama.base_url': RAG_OLLAMA_BASE_URL,
-    'rag.ollama.api_key': RAG_OLLAMA_API_KEY,
+    'rag.template': RETRIEVAL_PROMPT_TEMPLATE,
+    'rag.openai.api_base_url': EMBEDDING_OPENAI_API_BASE_URL,
+    'rag.openai.api_key': EMBEDDING_OPENAI_API_KEY,
+    'rag.azure_openai.base_url': EMBEDDING_AZURE_OPENAI_BASE_URL,
+    'rag.azure_openai.api_key': EMBEDDING_AZURE_OPENAI_API_KEY,
+    'rag.azure_openai.api_version': EMBEDDING_AZURE_OPENAI_API_VERSION,
+    'rag.ollama.base_url': EMBEDDING_OLLAMA_BASE_URL,
+    'rag.ollama.api_key': EMBEDDING_OLLAMA_API_KEY,
     'rag.youtube_loader_language': YOUTUBE_LOADER_LANGUAGE,
     'rag.youtube_loader_proxy_url': YOUTUBE_LOADER_PROXY_URL,
     'web.search.enable': ENABLE_WEB_SEARCH,
@@ -3174,6 +3309,7 @@ DEFAULT_CONFIG = {
     'image_generation.size': IMAGE_SIZE,
     'image_generation.steps': IMAGE_STEPS,
     'image_generation.prompt.enable': ENABLE_IMAGE_PROMPT_GENERATION,
+    'image_generation.default_model': '',
     'image_generation.automatic1111.base_url': AUTOMATIC1111_BASE_URL,
     'image_generation.automatic1111.api_auth': AUTOMATIC1111_API_AUTH,
     'image_generation.automatic1111.api_params': AUTOMATIC1111_PARAMS,
@@ -3191,6 +3327,9 @@ DEFAULT_CONFIG = {
     'images.edit.enable': ENABLE_IMAGE_EDIT,
     'images.edit.engine': IMAGE_EDIT_ENGINE,
     'images.edit.model': IMAGE_EDIT_MODEL,
+    'images.edit.default_model': '',
+    'video_generation.enable': ENABLE_VIDEO_GENERATION,
+    'video_generation.default_model': '',
     'images.edit.size': IMAGE_EDIT_SIZE,
     'images.edit.openai.api_base_url': IMAGES_EDIT_OPENAI_API_BASE_URL,
     'images.edit.openai.api_version': IMAGES_EDIT_OPENAI_API_VERSION,
@@ -3266,27 +3405,37 @@ DEFAULT_CONFIG = {
     'folders.enable': ENABLE_FOLDERS,
     'folders.max_file_count': FOLDER_MAX_FILE_COUNT,
     'channels.enable': ENABLE_CHANNELS,
+    'teams.enable': ENABLE_TEAMS,
+    'tasks.enable': ENABLE_TASKS,
+    'canvas.enable': ENABLE_CANVAS,
+    'artifacts.enable': ENABLE_ARTIFACTS,
     'channels.encryption.enable': ENABLE_ENCRYPTED_CHANNELS,
     'apps.enable': ENABLE_APPS,
     'channels.model_response_mode': CHANNEL_MODEL_RESPONSE_MODE,
     'calendar.enable': ENABLE_CALENDAR,
+    'calendar.subscriptions.enable': ENABLE_CALENDAR_SUBSCRIPTIONS,
+    'calendar.publishing.enable': ENABLE_CALENDAR_PUBLISHING,
+    'calendar.caldav.enable': ENABLE_CALENDAR_CALDAV,
     'automations.enable': ENABLE_AUTOMATIONS,
+    'automations.webhooks.enable': ENABLE_AUTOMATION_WEBHOOKS,
+    'tether.enable': ENABLE_TETHER,
     'subagents.enable': ENABLE_SUBAGENTS,
-    'subagents.background_enabled': SUBAGENTS_BACKGROUND_ENABLED,
     'subagents.max_concurrent': SUBAGENTS_MAX_CONCURRENT,
     'subagents.max_async': SUBAGENTS_MAX_ASYNC,
     'subagents.max_iterations': SUBAGENTS_MAX_ITERATIONS,
     'subagents.max_output': SUBAGENTS_MAX_OUTPUT,
     'subagents.system_prompt': SUBAGENTS_SYSTEM_PROMPT,
+    'subagents.model_ids': SUBAGENTS_MODEL_IDS,
     'automations.max_count': AUTOMATION_MAX_COUNT,
     'automations.min_interval': AUTOMATION_MIN_INTERVAL,
+    'automations.max_concurrent': AUTOMATION_MAX_CONCURRENT,
     'automations.auth_token_expires_in': AUTOMATION_AUTH_TOKEN_EXPIRES_IN,
+    'automations.code_timeout': AUTOMATION_CODE_TIMEOUT,
     'notes.enable': ENABLE_NOTES,
     'comments.enable': ENABLE_COMMENTS,
     'notifications.enable': ENABLE_NOTIFICATIONS,
     'users.enable_status': ENABLE_USER_STATUS,
-    'evaluation.arena.enable': ENABLE_EVALUATION_ARENA_MODELS,
-    'evaluation.arena.models': EVALUATION_ARENA_MODELS,
+    'router.models': ROUTER_MODELS,
     'webhook_url': WEBHOOK_URL,
     'ui.enable_community_sharing': ENABLE_COMMUNITY_SHARING,
     'ui.enable_message_rating': ENABLE_MESSAGE_RATING,
@@ -3294,15 +3443,21 @@ DEFAULT_CONFIG = {
     'ui.banners': WEBUI_BANNERS,
     'auth.admin.show': SHOW_ADMIN_DETAILS,
     'auth.admin.email': ADMIN_EMAIL,
-    'task.model.default': TASK_MODEL,
-    'task.model.external': TASK_MODEL_EXTERNAL,
-    'task.model.params': TASK_MODEL_PARAMS,
+    'system_model.default': SYSTEM_MODEL,
+    'system_model.external': SYSTEM_MODEL_EXTERNAL,
+    'system_model.params': SYSTEM_MODEL_PARAMS,
+    'system_model.title.model': '',
+    'system_model.follow_up.model': '',
+    'system_model.tags.model': '',
+    'system_model.query.model': '',
+    'system_model.autocomplete.model': '',
     'chat.context_compaction.model': CONTEXT_COMPACTION_MODEL,
     'chat.context_compaction.enable': ENABLE_CONTEXT_COMPACTION,
     'chat.context_compaction.token_threshold': CONTEXT_COMPACTION_TOKEN_THRESHOLD,
     'chat.context_compaction.token_cap': CONTEXT_COMPACTION_TOKEN_CAP,
     'chat.context_compaction.retention_percentage': CONTEXT_COMPACTION_RETENTION_PERCENTAGE,
     'chat.context_compaction.prompt_template': CONTEXT_COMPACTION_PROMPT_TEMPLATE,
+    'chat.visualizations.prompt_template': VISUALIZATION_PROMPT_TEMPLATE,
     'chat.tool_permissions.enable': ENABLE_TOOL_PERMISSIONS,
     'chat.tool_call_labels.enable': ENABLE_TOOL_CALL_LABELS,
     'chat.tool_permissions.auto.enable': ENABLE_TOOL_PERMISSIONS_AUTO,
@@ -3319,25 +3474,29 @@ DEFAULT_CONFIG = {
     'chat.tool_search.decisions.model': TOOL_SEARCH_DECISIONS_MODEL,
     'chat.tool_search.decisions.threshold': TOOL_SEARCH_DECISIONS_THRESHOLD,
     'chat.tool_search.decisions.prompt': TOOL_SEARCH_DECISIONS_PROMPT,
+    'chat.tool_search.structured_outputs.model': TOOL_SEARCH_STRUCTURED_OUTPUTS_MODEL,
     'chat.tool_search.defer_threshold': TOOL_SEARCH_DEFER_THRESHOLD,
     'chat.tool_search.always_loaded': TOOL_SEARCH_ALWAYS_LOADED,
     'chat.tool_search.defer_builtin_tools': TOOL_SEARCH_DEFER_BUILTIN_TOOLS,
-    'task.title.prompt_template': TITLE_GENERATION_PROMPT_TEMPLATE,
-    'task.tags.prompt_template': TAGS_GENERATION_PROMPT_TEMPLATE,
-    'task.image.prompt_template': IMAGE_PROMPT_GENERATION_PROMPT_TEMPLATE,
-    'task.follow_up.prompt_template': FOLLOW_UP_GENERATION_PROMPT_TEMPLATE,
-    'task.follow_up.enable': ENABLE_FOLLOW_UP_GENERATION,
-    'task.tags.enable': ENABLE_TAGS_GENERATION,
-    'task.title.enable': ENABLE_TITLE_GENERATION,
-    'task.query.search.enable': ENABLE_SEARCH_QUERY_GENERATION,
-    'task.query.retrieval.enable': ENABLE_RETRIEVAL_QUERY_GENERATION,
-    'task.query.prompt_template': QUERY_GENERATION_PROMPT_TEMPLATE,
-    'task.autocomplete.enable': ENABLE_AUTOCOMPLETE_GENERATION,
-    'task.autocomplete.input_max_length': AUTOCOMPLETE_GENERATION_INPUT_MAX_LENGTH,
-    'task.autocomplete.prompt_template': AUTOCOMPLETE_GENERATION_PROMPT_TEMPLATE,
-    'task.voice.prompt_template': VOICE_MODE_PROMPT_TEMPLATE,
-    'task.voice.prompt.enable': ENABLE_VOICE_MODE_PROMPT,
-    'task.tools.prompt_template': TOOLS_FUNCTION_CALLING_PROMPT_TEMPLATE,
+    'chat.tool_search.list_tools': TOOL_SEARCH_LIST_TOOLS,
+    'chat.programmatic_tool_calling.enable': ENABLE_PROGRAMMATIC_TOOL_CALLING,
+    'chat.programmatic_tool_calling.timeout': PROGRAMMATIC_TOOL_CALLING_TIMEOUT,
+    'system_model.title.prompt_template': TITLE_GENERATION_PROMPT_TEMPLATE,
+    'system_model.tags.prompt_template': TAGS_GENERATION_PROMPT_TEMPLATE,
+    'system_model.image.prompt_template': IMAGE_PROMPT_GENERATION_PROMPT_TEMPLATE,
+    'system_model.follow_up.prompt_template': FOLLOW_UP_GENERATION_PROMPT_TEMPLATE,
+    'system_model.follow_up.enable': ENABLE_FOLLOW_UP_GENERATION,
+    'system_model.tags.enable': ENABLE_TAGS_GENERATION,
+    'system_model.title.enable': ENABLE_TITLE_GENERATION,
+    'system_model.query.search.enable': ENABLE_SEARCH_QUERY_GENERATION,
+    'system_model.query.retrieval.enable': ENABLE_RETRIEVAL_QUERY_GENERATION,
+    'system_model.query.prompt_template': QUERY_GENERATION_PROMPT_TEMPLATE,
+    'system_model.autocomplete.enable': ENABLE_AUTOCOMPLETE_GENERATION,
+    'system_model.autocomplete.input_max_length': AUTOCOMPLETE_GENERATION_INPUT_MAX_LENGTH,
+    'system_model.autocomplete.prompt_template': AUTOCOMPLETE_GENERATION_PROMPT_TEMPLATE,
+    'system_model.voice.prompt_template': VOICE_MODE_PROMPT_TEMPLATE,
+    'system_model.voice.prompt.enable': ENABLE_VOICE_MODE_PROMPT,
+    'system_model.tools.prompt_template': TOOLS_FUNCTION_CALLING_PROMPT_TEMPLATE,
     'auth.enable_api_keys': ENABLE_API_KEYS,
     'auth.api_key.endpoint_restrictions': ENABLE_API_KEYS_ENDPOINT_RESTRICTIONS,
     'auth.api_key.allowed_endpoints': API_KEYS_ALLOWED_ENDPOINTS,
@@ -3385,6 +3544,11 @@ DEFAULT_CONFIG = {
     'oauth.feishu.client_secret': FEISHU_CLIENT_SECRET,
     'oauth.feishu.scope': FEISHU_OAUTH_SCOPE,
     'oauth.feishu.redirect_uri': FEISHU_REDIRECT_URI,
+    'oauth.saml.idp_metadata_url': SAML_IDP_METADATA_URL,
+    'oauth.saml.sp_entity_id': SAML_SP_ENTITY_ID,
+    'oauth.saml.sp_cert': SAML_SP_CERT,
+    'oauth.saml.sp_private_key': SAML_SP_PRIVATE_KEY,
+    'oauth.saml.provider_name': SAML_PROVIDER_NAME,
     'oauth.enable_role_mapping': ENABLE_OAUTH_ROLE_MANAGEMENT,
     'oauth.enable_group_mapping': ENABLE_OAUTH_GROUP_MANAGEMENT,
     'oauth.enable_group_creation': ENABLE_OAUTH_GROUP_CREATION,

@@ -29,6 +29,10 @@
 	export let onCopyLink: (id: string) => void;
 	export let onDownload: (id: string, type: string) => void;
 	export let onClose: () => void;
+	/** A page row let go over the open page's text: link it there. */
+	export let onLinkDrop: ((id: string, x: number, y: number) => void) | null = null;
+	/** False while the panel shows another view (outline, links, graph) in its default slot. */
+	export let showTree = true;
 	let collapsed = new Set<string>();
 	$: rows = tabRows(pages, collapsed);
 	$: allRows = tabRows(pages);
@@ -143,7 +147,8 @@
 			fallbackOnBody: true,
 			fallbackTolerance: 4,
 			ghostClass: 'opacity-40',
-			draggable: '[data-page-id]:not([data-page-id="main"])',
+			// The first page cannot move, but it can be dragged into the text as a link.
+			draggable: '[data-page-id]',
 			handle: '[role="treeitem"]',
 			delay: 200,
 			delayOnTouchOnly: true,
@@ -152,6 +157,22 @@
 				cancelled = false;
 			},
 			onEnd: (event: { originalEvent?: MouseEvent | TouchEvent }) => {
+				const original = event.originalEvent;
+				const point =
+					original && ('changedTouches' in original ? original.changedTouches[0] : original);
+				if (
+					point &&
+					onLinkDrop &&
+					!cancelled &&
+					document
+						.elementFromPoint(point.clientX, point.clientY)
+						?.closest('#note-content-container .ProseMirror')
+				) {
+					onLinkDrop(draggedId, point.clientX, point.clientY);
+					draggedId = '';
+					dropTarget = null;
+					return;
+				}
 				if (event.originalEvent) trackDrop(event.originalEvent);
 				const target = dropTarget;
 				const operation =
@@ -209,31 +230,34 @@
 </script>
 
 <section id="note-tabs-panel" aria-label={$i18n.t('Pages')} class="flex h-full min-h-0 flex-col">
-	<div class="flex h-8 shrink-0 items-center justify-between px-3 text-xs text-gray-500">
-		<span>{$i18n.t('Pages')}</span>
+	<div class="flex h-8 shrink-0 items-center justify-between px-3 text-xs text-base-500">
+		<slot name="title"><span>{$i18n.t('Pages')}</span></slot>
 
 		<button
-			class="flex size-5 items-center justify-center rounded-lg hover:text-gray-900 dark:hover:text-white"
+			class="flex size-5 items-center justify-center rounded-lg hover:text-base-900 dark:hover:text-base-0"
 			aria-label={$i18n.t('Close pages')}
 			on:click={onClose}><XMark className="size-3.5" /></button
 		>
 	</div>
 
-	<div class="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
+	{#if !showTree}
+		<div class="min-h-0 flex-1"><slot /></div>
+	{/if}
+	<div class="min-h-0 flex-1 overflow-y-auto px-2 pb-2" class:hidden={!showTree}>
 		<div role="tree" aria-label={$i18n.t('Pages')} use:sortable={!editable || busy || !!renaming}>
 			{#each rows as { page, depth, hasChildren, position, siblings, path } (page.id)}
 				<div
 					data-page-id={page.id}
 					data-drop-position={dropTarget?.id === page.id ? dropTarget.position : undefined}
 					style:margin-inline-start={`${Math.min(depth, 6) * 12}px`}
-					class="page-row group relative flex items-center rounded-xl px-1 text-gray-800 dark:text-gray-200 transition {activeId ===
+					class="page-row group relative flex items-center rounded-xl px-1 text-base-800 dark:text-base-200 transition {activeId ===
 					page.id
-						? 'bg-gray-50/60 dark:bg-gray-800/60'
-						: 'hover:bg-gray-50/60 dark:hover:bg-gray-800/60'}"
+						? 'bg-base-50/60 dark:bg-base-800/60'
+						: 'hover:bg-base-50/60 dark:hover:bg-base-800/60'}"
 				>
 					{#if hasChildren}
 						<button
-							class="flex size-5 shrink-0 items-center justify-center rounded text-gray-400 hover:text-gray-700 dark:hover:text-gray-200"
+							class="flex size-5 shrink-0 items-center justify-center rounded text-base-400 hover:text-base-700 dark:hover:text-base-200"
 							aria-label={$i18n.t(
 								collapsed.has(page.id) ? 'Expand {{title}}' : 'Collapse {{title}}',
 								{ title: page.title }
@@ -284,7 +308,7 @@
 					{/if}
 					{#if editable}
 						<button
-							class="flex size-5 shrink-0 items-center justify-center rounded-lg text-gray-500 hover:text-gray-900 dark:hover:text-white {activeId ===
+							class="flex size-5 shrink-0 items-center justify-center rounded-lg text-base-500 hover:text-base-900 dark:hover:text-base-0 {activeId ===
 							page.id
 								? ''
 								: 'sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100'}"
@@ -319,7 +343,7 @@
 		</div>
 		{#if editable}
 			<button
-				class="mt-1 flex h-[1.6875rem] w-full items-center rounded-xl px-7 text-start text-[0.8125rem] text-gray-500 hover:bg-gray-50/60 hover:text-gray-900 dark:hover:bg-gray-800/60 dark:hover:text-gray-100 transition disabled:opacity-40"
+				class="mt-1 flex h-[1.6875rem] w-full items-center rounded-xl px-7 text-start text-[0.8125rem] text-base-500 hover:bg-base-50/60 hover:text-base-900 dark:hover:bg-base-800/60 dark:hover:text-base-100 transition disabled:opacity-40"
 				disabled={busy}
 				on:click={() => create(null)}>{$i18n.t('Add page')}</button
 			>
@@ -349,7 +373,7 @@
 		moveParent !== (moving.parent_id ?? '') &&
 		onAction({ action: 'move', page_id: moving.id, parent_id: moveParent || null })}
 >
-	<div class="text-sm text-gray-500">
+	<div class="text-sm text-base-500">
 		{$i18n.t('Choose a parent page. Subpages move with this page.')}
 	</div>
 	<label class="block mt-3 text-sm">
@@ -357,7 +381,7 @@
 		<NativeSelect
 			bind:value={moveParent}
 			options={moveOptions}
-			className="w-full mt-2 rounded-lg py-2 px-4 text-sm dark:text-gray-300 dark:bg-gray-900 outline-hidden"
+			className="w-full mt-2 rounded-lg py-2 px-4 text-sm dark:text-base-300 dark:bg-base-900 outline-hidden"
 		/>
 	</label>
 </ConfirmDialog>

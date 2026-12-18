@@ -113,7 +113,7 @@ async def has_access(
     """
     Check if a user has the specified permission using an in-memory access_grants list.
 
-    Used for config-driven resources (arena models, tool servers) that store
+    Used for config-driven resources (router models, tool servers) that store
     access control as JSON config rather than in the access_grant DB table.
 
     Semantics:
@@ -223,10 +223,15 @@ _SHARING_PERMISSION_KEYS = {
     'tool': ('sharing.tools', 'sharing.public_tools', None),
     'skill': ('sharing.skills', 'sharing.public_skills', None),
     'note': ('sharing.notes', 'sharing.public_notes', None),
+    'canvas': ('sharing.canvas', 'sharing.public_canvas', None),
+    'artifact': ('sharing.artifacts', 'sharing.public_artifacts', None),
     'folder': ('sharing.folders', None, None),
+    'automation': ('sharing.automations', None, None),
     'channel': (None, 'sharing.public_channels', None),
     'calendar': (None, 'sharing.public_calendars', None),
     'shared_chat': (None, 'sharing.public_chats', 'sharing.open_chats'),
+    'machine': (None, 'sharing.public_machines', None),  # not a grantable permission, so only admins can
+    'terminal': (None, None, None),  # former name of 'machine'
 }
 
 
@@ -255,6 +260,9 @@ async def filter_allowed_access_grants(
         access_grants = [
             grant for grant in access_grants if (grant['principal_type'], grant['principal_id']) != ('user', '*')
         ]
+    # Machine templates are admin-configured and checked in memory against groups only.
+    if resource_type in ('machine', 'terminal'):
+        access_grants = [grant for grant in access_grants if grant['principal_type'] != 'team']
 
     if user_role == 'admin' or not access_grants:
         return access_grants
@@ -275,6 +283,7 @@ async def filter_allowed_access_grants(
         'public': allowed(public_permission_key),
         'user': allowed('access_grants.allow_users'),
         'group': allowed('access_grants.allow_groups'),
+        'team': allowed('access_grants.allow_teams'),
     }
     return [
         grant
@@ -296,6 +305,8 @@ async def validate_access_grants(
 ) -> list:
     """Reject unauthorized sharing changes before replacing any stored grants."""
     grants = normalize_access_grants(access_grants)
+    if resource_type in ('machine', 'terminal') and any(grant['permission'] != 'read' for grant in grants):
+        raise HTTPException(400, 'Template access grants must be read-only')
     allowed = await filter_allowed_access_grants(default_permissions, user_id, user_role, grants, resource_type, db=db)
     if len(allowed) != len(grants):
         raise HTTPException(403, 'You do not have permission to share with the requested audience')

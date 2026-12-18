@@ -2,7 +2,6 @@ import type { ResourceComment } from '$lib/apis/comments';
 import type { Writable } from 'svelte/store';
 import { v4 as uuidv4 } from 'uuid';
 import sha256 from 'js-sha256';
-import { parse as parseYaml } from 'yaml';
 import DOMPurify, { type UponSanitizeAttributeHookEvent } from 'dompurify';
 import { WEBUI_BASE_URL } from '$lib/constants';
 import type { FileNavOpenRequest } from '$lib/stores';
@@ -21,12 +20,11 @@ dayjs.extend(localizedFormat);
 
 import { TTS_RESPONSE_SPLIT } from '$lib/types';
 
-import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.mjs?url';
+import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.mjs?url';
 
 import { marked } from 'marked';
 import markedExtension from '$lib/utils/marked/extension';
 import markedKatexExtension from '$lib/utils/marked/katex-extension';
-import hljs from 'highlight.js';
 import { decode } from 'html-entities';
 
 // Helper functions
@@ -258,6 +256,11 @@ export const sanitizeHistory = (history) => {
 	for (const [id, message] of Object.entries(history.messages)) {
 		if (message.id !== id) message.id = id;
 		if (!Array.isArray(message.childrenIds)) message.childrenIds = [];
+		// Messages from arena models: a random router pick.
+		if ('arena' in message) {
+			if (message.arena && !message.strategy) message.strategy = 'random';
+			delete message.arena;
+		}
 	}
 
 	// Build reverse lookup: parent, indexed by child id
@@ -460,11 +463,24 @@ export const compressImage = async (imageUrl, maxWidth, maxHeight) => {
 		img.src = imageUrl;
 	});
 };
+// Muted colors that keep white initials readable; one is picked per name.
+const INITIALS_IMAGE_COLORS = [
+	'#4f7cf7',
+	'#e0795c',
+	'#3fa37a',
+	'#9b6fe0',
+	'#d9a03f',
+	'#e06a8f',
+	'#3a9fbf',
+	'#7a8a99'
+];
+
 export const generateInitialsImage = (name) => {
+	const size = 256;
 	const canvas = document.createElement('canvas');
 	const ctx = canvas.getContext('2d');
-	canvas.width = 100;
-	canvas.height = 100;
+	canvas.width = size;
+	canvas.height = size;
 
 	if (!canvasPixelTest()) {
 		console.log(
@@ -473,24 +489,54 @@ export const generateInitialsImage = (name) => {
 		return `${WEBUI_BASE_URL}/user.png`;
 	}
 
-	ctx.fillStyle = '#F39C12';
-	ctx.fillRect(0, 0, canvas.width, canvas.height);
+	const sanitizedName = (name ?? '').trim();
+	const words = sanitizedName.split(/\s+/).filter(Boolean);
+	const first = Array.from(words[0] ?? '')[0] ?? '';
+	// CJK names show one character (the family name comes first): two full-width glyphs
+	// crowd the circle, and pairing across a space splits names like 欧阳 娜娜 meaninglessly.
+	const isCJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(
+		first
+	);
+	const initials = (
+		!isCJK && words.length > 1 ? first + (Array.from(words[words.length - 1])[0] ?? '') : first
+	).toUpperCase();
+
+	// Same name, same color, so regenerating it (e.g. on rename checks) stays stable.
+	let hash = 0;
+	for (const char of sanitizedName.toLowerCase()) {
+		hash = (hash * 31 + char.codePointAt(0)) >>> 0;
+	}
+	const hex = INITIALS_IMAGE_COLORS[hash % INITIALS_IMAGE_COLORS.length];
+	const rgb = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+	const shade = (k) => `rgb(${rgb.map((v) => Math.min(255, Math.round(v * k))).join(',')})`;
+
+	// Soft top-light gradient
+	const gradient = ctx.createLinearGradient(0, 0, 0, size);
+	gradient.addColorStop(0, shade(1.18));
+	gradient.addColorStop(1, shade(0.82));
+	ctx.fillStyle = gradient;
+	ctx.fillRect(0, 0, size, size);
 
 	ctx.fillStyle = '#FFFFFF';
-	ctx.font = '40px Helvetica';
 	ctx.textAlign = 'center';
-	ctx.textBaseline = 'middle';
+	ctx.textBaseline = 'alphabetic';
 
-	const sanitizedName = name.trim();
-	const initials =
-		sanitizedName.length > 0
-			? sanitizedName[0] +
-				(sanitizedName.split(' ').length > 1
-					? sanitizedName[sanitizedName.lastIndexOf(' ') + 1]
-					: '')
-			: '';
+	// Shrink wide initials (e.g. "WM") so they stay inside the circle.
+	const fontFamily = `-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif`;
+	let fontSize = 104;
+	ctx.font = `600 ${fontSize}px ${fontFamily}`;
+	const maxWidth = size * 0.66;
+	const width = ctx.measureText(initials).width;
+	if (width > maxWidth) {
+		fontSize = Math.floor((fontSize * maxWidth) / width);
+		ctx.font = `600 ${fontSize}px ${fontFamily}`;
+	}
 
-	ctx.fillText(initials.toUpperCase(), canvas.width / 2, canvas.height / 2);
+	// Center on the glyphs' actual bounds; 'middle' sits capitals visibly high.
+	const metrics = ctx.measureText(initials);
+	const ascent = metrics.actualBoundingBoxAscent || 0;
+	const descent = metrics.actualBoundingBoxDescent || 0;
+	ctx.fillText(initials, size / 2, size / 2 + (ascent - descent) / 2);
 
 	return canvas.toDataURL();
 };
@@ -511,6 +557,17 @@ export const formatDate = (inputDate) => {
 	}
 };
 
+// Whether a message needs a date line above it: the first one, a new day, or an hour after
+// the previous message finished. All times are in milliseconds.
+export const needsDateSeparator = (
+	sentAt: number,
+	previousSentAt?: number | null,
+	previousEndedAt = previousSentAt
+) =>
+	!previousSentAt ||
+	!dayjs(sentAt).isSame(previousSentAt, 'day') ||
+	sentAt - (previousEndedAt ?? previousSentAt) > 60 * 60 * 1000;
+
 const messageTimestampDate = (inputDate) => {
 	const date = new Date(inputDate < 1_000_000_000_000 ? inputDate * 1000 : inputDate);
 	return Number.isNaN(date.getTime()) ? null : date;
@@ -523,6 +580,35 @@ export const formatMessageTimestamp = (inputDate, locale: string) =>
 		hour: 'numeric',
 		minute: '2-digit'
 	}) ?? '';
+
+// Compact list date: the time today, "Nov 3" this year, "Nov 2024" before.
+export const formatShortDate = (seconds: number, locale: string) => {
+	const date = dayjs(seconds * 1000).locale(locale);
+	if (date.isSame(dayjs(), 'day')) return date.format('LT');
+	if (date.isSame(dayjs(), 'year')) return date.format('MMM D');
+	return date.toDate().toLocaleDateString(locale, { month: 'short', year: 'numeric' });
+};
+
+// Hover detail for a short date: "3 days ago · Monday, November 3, 2025, 2:32 PM".
+export const formatDateDetails = (seconds: number, locale: string) =>
+	`${dayjs(seconds * 1000)
+		.locale(locale)
+		.fromNow()} · ${formatMessageTimestampFull(seconds, locale)}`;
+
+// Time since a moment without "ago", e.g. "3 days" for time in a status.
+export const formatElapsed = (seconds: number, locale: string) =>
+	dayjs(seconds * 1000)
+		.locale(locale)
+		.fromNow(true);
+
+// Compact time since a moment for tight spaces: "45s", "12m", "3h", "5d".
+export const formatElapsedShort = (seconds: number) => {
+	const elapsed = Math.max(0, Math.floor(Date.now() / 1000 - seconds));
+	if (elapsed < 60) return `${elapsed}s`;
+	if (elapsed < 3600) return `${Math.floor(elapsed / 60)}m`;
+	if (elapsed < 86400) return `${Math.floor(elapsed / 3600)}h`;
+	return `${Math.floor(elapsed / 86400)}d`;
+};
 
 export const formatMessageTimestampFull = (inputDate, locale: string) =>
 	messageTimestampDate(inputDate)?.toLocaleString(locale, {
@@ -552,11 +638,7 @@ export const copyToClipboard = async (text, html = null, formatted = false) => {
 		let styledHtml = '';
 		if (!html) {
 			const options = {
-				throwOnError: false,
-				highlight: function (code, lang) {
-					const language = hljs.getLanguage(lang) ? lang : 'plaintext';
-					return hljs.highlight(code, { language }).value;
-				}
+				throwOnError: false
 			};
 			marked.use(markedKatexExtension(options));
 			marked.use(markedExtension(options));
@@ -833,74 +915,88 @@ const extractOpenAIMessageContent = (message): string => {
 
 const convertOpenAIMessages = (convo) => {
 	// Unpack the OpenAI message map into our chat shape. Moving day for conversations.
-	const mapping = convo['mapping'];
-	const messages = [];
-	let currentId = '';
-	let lastId = null;
+	const mapping = convo['mapping'] ?? {};
+	const history: { currentId: string; messages: Record<string, Record<string, any>> } = {
+		currentId: '',
+		messages: {}
+	};
 	const uniqueModels = new Set<string>();
+	const visitedNodeIds = new Set<string>();
+	let lastMessageId = '';
 
-	for (const message_id in mapping) {
-		const message = mapping[message_id];
-		currentId = message_id;
-		try {
-			if (
-				messages.length == 0 &&
-				(message['message'] == null ||
-					(message['message']['content']['parts']?.[0] == '' &&
-						message['message']['content']['text'] == null))
-			) {
-				// Skip chat messages with no content
-				continue;
-			} else {
-				const role = message['message']?.['author']?.['role'];
-				// Skip system and tool messages — they don't map to user/assistant
-				if (role === 'system' || role === 'tool') {
-					continue;
-				}
+	const stack: Array<[string, string | null]> = [];
+	const rootIds = Object.keys(mapping).filter((nodeId) => {
+		const parentId = mapping[nodeId]?.['parent'];
+		return !parentId || !mapping[parentId];
+	});
+	for (let i = rootIds.length - 1; i >= 0; i--) {
+		stack.push([rootIds[i], null]);
+	}
 
-				const model = message['message']?.['metadata']?.['model_slug'] || 'gpt-3.5-turbo';
-				const timestamp = message['message']?.['create_time']
-					? Math.floor(message['message']['create_time'])
-					: undefined;
+	while (stack.length > 0) {
+		const [nodeId, parentId] = stack.pop()!;
+		if (visitedNodeIds.has(nodeId)) continue;
+		const node = mapping[nodeId];
+		if (!node) continue;
+		visitedNodeIds.add(nodeId);
 
-				const new_chat: Record<string, any> = {
-					id: message_id,
-					parentId: lastId,
-					childrenIds: message['children'] || [],
-					role: role !== 'user' ? 'assistant' : 'user',
-					content: extractOpenAIMessageContent(message['message']),
-					model,
-					done: true,
-					context: null,
-					...(timestamp !== undefined && { timestamp })
-				};
+		let nextParentId = parentId;
+		const message = node['message'];
+		const role = message?.['author']?.['role'];
+		const isHidden = message?.['metadata']?.['is_visually_hidden_from_conversation'];
+		const recipient = message?.['recipient'];
+		const isChatMessage =
+			!isHidden &&
+			(role === 'user' || (role === 'assistant' && (!recipient || recipient === 'all')));
+		const content = isChatMessage ? extractOpenAIMessageContent(message) : '';
 
-				if (role !== 'user') {
-					uniqueModels.add(model);
-				}
+		if (content.trim() !== '') {
+			const model = message['metadata']?.['model_slug'] || 'gpt-3.5-turbo';
+			const timestamp = message['create_time'] ? Math.floor(message['create_time']) : undefined;
 
-				messages.push(new_chat);
-				lastId = currentId;
+			history.messages[nodeId] = {
+				id: nodeId,
+				parentId,
+				childrenIds: [],
+				role,
+				content,
+				model,
+				done: true,
+				context: null,
+				...(timestamp !== undefined && { timestamp })
+			};
+
+			if (role === 'assistant') {
+				uniqueModels.add(model);
 			}
-		} catch (error) {
-			console.log('Error with', message, '\nError:', error);
+
+			if (parentId !== null) {
+				history.messages[parentId].childrenIds.push(nodeId);
+			}
+			lastMessageId = nodeId;
+			nextParentId = nodeId;
+		}
+
+		if (nodeId === convo['current_node'] && nextParentId !== null) {
+			history.currentId = nextParentId;
+		}
+
+		const children = node['children'];
+		if (Array.isArray(children)) {
+			for (let i = children.length - 1; i >= 0; i--) {
+				stack.push([children[i], nextParentId]);
+			}
 		}
 	}
 
-	// Fix up the last message's childrenIds to be empty (it's the leaf node in our
-	// linear chain regardless of what the original tree structure had)
-	if (messages.length > 0) {
-		messages[messages.length - 1].childrenIds = [];
+	if (!history.currentId) {
+		history.currentId = lastMessageId;
 	}
 
-	const history: Record<PropertyKey, (typeof messages)[number]> = {};
-	messages.forEach((obj) => (history[obj.id] = obj));
+	const messages = createMessagesList(history, history.currentId);
 
 	const chat = {
-		history: {
-			currentId: currentId,
-			messages: history // Need to convert this to not a list and instead a json object
-		},
+		history,
 		models: uniqueModels.size > 0 ? [...uniqueModels] : ['gpt-3.5-turbo'],
 		messages: messages,
 		options: {},
@@ -976,6 +1072,15 @@ export const isRasterImageContentType = (contentType: string | null | undefined)
 	return baseContentType.startsWith('image/') && baseContentType !== 'image/svg+xml';
 };
 
+/** The model capability that lets a file of this type be sent as is; .ts source files can arrive as video/mp2t. */
+export const getMediaCapability = (contentType: string | null | undefined) => {
+	const baseContentType = (contentType ?? '').split(';')[0].trim().toLowerCase();
+	if (baseContentType.startsWith('audio/')) return 'audio_input';
+	if (['video/mp4', 'video/mpeg', 'video/quicktime', 'video/webm'].includes(baseContentType))
+		return 'video_input';
+	return null;
+};
+
 export const isValidHttpUrl = (string: string) => {
 	let url;
 
@@ -1017,6 +1122,69 @@ export const removeEmojis = (str: string) => {
 
 	// Replace emojis with an empty string
 	return str.replace(emojiRegex, '');
+};
+
+const nativeEmojiUrls = new Map<string, string | null>();
+let emojiCanvasContext: CanvasRenderingContext2D | null = null;
+
+// Draws the emoji off-screen with the page font and returns the drawn pixels, cropped
+// to the glyph, as an image URL; null when it comes out as tofu, an outline or split
+// parts. An image rather than live text because browsers place colour emoji text
+// differently at small sizes, so a frame measured here would not fit there.
+export const getNativeEmojiUrl = (emoji: string) => {
+	if (nativeEmojiUrls.has(emoji)) return nativeEmojiUrls.get(emoji);
+
+	if (!emojiCanvasContext) {
+		const canvas = document.createElement('canvas');
+		// Two ems each way at Twemoji's 36px, in device pixels so the image stays sharp.
+		canvas.width = canvas.height = 72 * devicePixelRatio;
+		emojiCanvasContext = canvas.getContext('2d', { willReadFrequently: true });
+		if (!emojiCanvasContext) return null;
+		emojiCanvasContext.font = `${canvas.width / 2}px ${getComputedStyle(document.body).fontFamily}`;
+	}
+
+	const ctx = emojiCanvasContext;
+	const size = ctx.canvas.width;
+
+	ctx.clearRect(0, 0, size, size);
+	// Half an em in from the left, baseline half an em up from the bottom: the glyph fits whole.
+	ctx.fillText(emoji, size / 4, (size * 3) / 4);
+
+	const pixels = ctx.getImageData(0, 0, size, size).data;
+	let coloured = false;
+	let minX = size;
+	let minY = size;
+	let maxX = -1;
+	let maxY = -1;
+	for (let i = 0; i < pixels.length; i += 4) {
+		if (pixels[i + 3] === 0) continue;
+
+		const x = (i / 4) % size;
+		const y = Math.floor(i / 4 / size);
+		minX = Math.min(minX, x);
+		minY = Math.min(minY, y);
+		maxX = Math.max(maxX, x);
+		maxY = Math.max(maxY, y);
+
+		if (pixels[i] !== pixels[i + 1] || pixels[i + 1] !== pixels[i + 2]) coloured = true;
+	}
+
+	let url: string | null = null;
+	if (
+		coloured &&
+		Math.round(ctx.measureText(emoji).width) <= Math.round(ctx.measureText('😀').width)
+	) {
+		const crop = document.createElement('canvas');
+		crop.width = maxX - minX + 1;
+		crop.height = maxY - minY + 1;
+		crop
+			.getContext('2d')
+			?.drawImage(ctx.canvas, minX, minY, crop.width, crop.height, 0, 0, crop.width, crop.height);
+		url = crop.toDataURL();
+	}
+
+	nativeEmojiUrls.set(emoji, url);
+	return url;
 };
 
 export const removeFormattings = (str: string) => {
@@ -1065,6 +1233,7 @@ export const removeDetails = (content, types) => {
 };
 
 export const removeAllDetails = (content) => {
+	if (!/<details/i.test(content)) return content.trim();
 	// Strip details before splitting code fences, which can separate opening and closing tags.
 	content = content.replace(/<details[^>]*>[\s\S]*?<\/details>/gi, '');
 	// Second pass: catch any remaining blocks that live outside code fences
@@ -1410,15 +1579,26 @@ export const getWeekday = () => {
 	return weekdays[date.getDay()];
 };
 
+/** A message a subagent, timer, background process or another chat started a reply with. */
+export const isInternalMessage = (message: any): boolean =>
+	message?.meta?.internal === true &&
+	['subagent', 'timer', 'process', 'message'].includes(message.meta.type);
+
 export const createMessagesList = (history, messageId) => {
 	const list = [];
 	let currentId = messageId;
+	const visitedMessageIds = new Set();
 
 	while (currentId !== null && currentId !== undefined) {
 		const message = history.messages[currentId];
 		if (message === undefined) {
 			break;
 		}
+		if (visitedMessageIds.has(currentId)) {
+			console.warn('Circular dependency detected in message history', currentId);
+			break;
+		}
+		visitedMessageIds.add(currentId);
 		list.push(message);
 		currentId = message.parentId;
 	}
@@ -1886,7 +2066,7 @@ function ensureReadableStreamAsyncIterator() {
 async function ensurePDFjsLoaded() {
 	ensureReadableStreamAsyncIterator();
 	if (!window.pdfjsLib) {
-		const pdfjs = await import('pdfjs-dist');
+		const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
 		pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 		if (!window.pdfjsLib) {
 			throw new Error('pdfjsLib is required for PDF extraction');
@@ -2373,14 +2553,14 @@ export const renderVegaVisualization = async (spec: string, lang: string = '', i
 
 export const getCodeBlockContents = (content: string): object => {
 	// Strip thinking/reasoning and other detail blocks before extracting code
-	// to prevent code inside <details type="reasoning"> from being treated as artifacts
+	// to prevent code inside <details type="reasoning"> from being previewed
 	content = removeAllDetails(content);
 
 	const codeBlockContents = content.match(/```[\s\S]*?```/g);
 
 	let codeBlocks = [];
 
-	// Each HTML block starts an artifact; subsequent CSS and JS join the most recent group.
+	// Each HTML block starts a preview; subsequent CSS and JS join the most recent group.
 	let htmlGroups: Array<{ html: string; css: string; js: string }> = [];
 
 	const initDefaultGroup = () => {
@@ -2460,18 +2640,6 @@ export const getCodeBlockContents = (content: string): object => {
 			}))
 	};
 };
-export const parseFrontmatter = (content: string): Record<string, unknown> => {
-	const match = content.match(/^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/);
-	if (!match) return {};
-	try {
-		const fields = parseYaml(match[1]);
-		return fields && typeof fields === 'object' && !Array.isArray(fields) ? fields : {};
-	} catch {
-		// Incomplete frontmatter is normal while typing.
-		return {};
-	}
-};
-
 export const formatSkillName = (name) => {
 	return name.replace(/[-_]/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
 };
@@ -2526,20 +2694,75 @@ export function commentLink(
 	>
 ) {
 	const query = new URLSearchParams({ comment: comment.id });
-	let path = '/';
-	if (comment.resource_type === 'chat') path = `/c/${encodeURIComponent(comment.resource_id)}`;
-	if (comment.resource_type === 'note') path = `/notes/${encodeURIComponent(comment.resource_id)}`;
-	if (['model', 'skill', 'tool'].includes(comment.resource_type)) {
-		path = `/workspace/${comment.resource_type}s/edit`;
-		query.set('id', comment.resource_id);
-	}
-	if (comment.resource_type === 'prompt')
-		path = `/workspace/prompts/${encodeURIComponent(comment.resource_id)}`;
-	if (comment.resource_type === 'knowledge')
-		path = `/workspace/knowledge/${encodeURIComponent(comment.resource_id)}`;
 	if (comment.target_type === 'chat_message' && comment.target_id)
 		query.set('message', comment.target_id);
 	if (comment.target_type === 'note_page' && comment.target_id)
 		query.set('page', comment.target_id);
-	return `${path}?${query}`;
+	return resourceLink(comment.resource_type, comment.resource_id, query);
 }
+
+// The page of a chat, note, task, canvas, artifact or workspace item, with any extra query.
+export function resourceLink(type: string, id: string, query = new URLSearchParams()) {
+	let path = '/';
+	if (type === 'chat') path = `/c/${encodeURIComponent(id)}`;
+	if (type === 'note') path = `/notes/${encodeURIComponent(id)}`;
+	if (type === 'task') path = `/tasks/${encodeURIComponent(id)}`;
+	if (type === 'canvas') path = `/canvases/${encodeURIComponent(id)}`;
+	if (type === 'artifact') path = `/artifacts/${encodeURIComponent(id)}`;
+	if (['model', 'skill', 'tool'].includes(type)) {
+		path = `/workspace/${type}s/edit`;
+		query.set('id', id);
+	}
+	if (type === 'prompt') path = `/workspace/prompts/${encodeURIComponent(id)}`;
+	if (type === 'knowledge') path = `/workspace/knowledge/${encodeURIComponent(id)}`;
+	return query.size ? `${path}?${query}` : path;
+}
+
+// numbers typed into text fields and cleared fields compare equal to what was loaded
+const serializeSetting = (value: any) =>
+	value !== null && typeof value === 'object' ? JSON.stringify(value) : String(value ?? '');
+
+export const getChangedKeys = (
+	saved: Record<string, any> | null,
+	current: Record<string, any> | null
+) =>
+	saved
+		? Object.keys({ ...saved, ...current }).filter(
+				(key) => serializeSetting(saved[key]) !== serializeSetting(current?.[key])
+			)
+		: [];
+
+// A catalog.openwebui.com logo, embedded once so avatars never load it from the catalog. It sits on a white rounded
+// square, so black logos show in both themes. SVG, PNG, JPEG or WebP; undefined if it can't be fetched.
+export const catalogLogoImage = async (url: string) => {
+	const logo = await fetch(url)
+		.then((res) => (res.ok ? res.blob() : null))
+		.catch(() => null);
+	if (!logo) return undefined;
+	const toBase64 = (bytes: Uint8Array) =>
+		btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(''));
+	const logoData = `data:${logo.type};base64,${toBase64(new Uint8Array(await logo.arrayBuffer()))}`;
+	const tile = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#fff"/><image x="6" y="6" width="20" height="20" href="${logoData}"/></svg>`;
+	return `data:image/svg+xml;base64,${toBase64(new TextEncoder().encode(tile))}`;
+};
+
+export const autoResizeTextarea = (textarea: HTMLTextAreaElement) => {
+	const scrolledAncestors: { element: HTMLElement; top: number }[] = [];
+	let parent = textarea.parentElement;
+	while (parent) {
+		if (parent.scrollTop > 0) {
+			scrolledAncestors.push({ element: parent, top: parent.scrollTop });
+		}
+		parent = parent.parentElement;
+	}
+
+	textarea.style.height = '';
+	const height = textarea.scrollHeight;
+	if (height > 0) {
+		textarea.style.height = `${height}px`;
+	}
+
+	for (const { element, top } of scrolledAncestors) {
+		if (element.scrollTop !== top) element.scrollTop = top;
+	}
+};

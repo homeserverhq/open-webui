@@ -9,6 +9,7 @@ from open_webui.models.chat_messages import ChatMessageModel, ChatMessages
 from open_webui.models.chats import Chats
 from open_webui.models.feedbacks import Feedbacks
 from open_webui.models.groups import Groups
+from open_webui.models.tags import Tags
 from open_webui.models.users import Users
 from open_webui.utils.auth import get_admin_user
 from pydantic import BaseModel
@@ -20,11 +21,20 @@ log = logging.getLogger(__name__)
 router = APIRouter()
 
 
+def require_admin_chat_access(user=Depends(get_admin_user)):
+    from open_webui.config import ENABLE_ADMIN_CHAT_ACCESS
+
+    if not ENABLE_ADMIN_CHAT_ACCESS:
+        raise HTTPException(403, detail='Admin chat access is disabled')
+    return user
+
+
 # Response Models
 
 
 class ModelAnalyticsEntry(BaseModel):
     model_id: str
+    name: Optional[str] = None
     count: int
     unique_users: int = 0
     unique_chats: int = 0
@@ -66,6 +76,10 @@ async def get_model_analytics(
         ModelAnalyticsEntry(model_id=model_id, **data)
         for model_id, data in sorted(counts.items(), key=lambda x: -x[1]['count'])
     ]
+    # Agent models are discovered per machine and never cached, so name them provider/model as discovery does.
+    for model in models:
+        if not model.name and (model.model_id or '').startswith('agent:'):
+            model.name = '/'.join(model.model_id.split(':')[2:])
     return ModelAnalyticsResponse(models=models)
 
 
@@ -122,7 +136,7 @@ async def get_messages(
     end_date: Optional[int] = Query(None, description='End timestamp (epoch)'),
     skip: int = Query(0),
     limit: int = Query(50, le=100),
-    user=Depends(get_admin_user),
+    user=Depends(require_admin_chat_access),
     db: AsyncSession = Depends(get_async_session),
 ):
     """Query messages with filters."""
@@ -308,7 +322,7 @@ async def get_model_chats(
     order_by: str = Query('updated_at'),
     direction: str = Query('desc'),
     group_id: Optional[str] = Query(None, description='Filter by user group ID'),
-    user=Depends(get_admin_user),
+    user=Depends(require_admin_chat_access),
     db: AsyncSession = Depends(get_async_session),
 ):
     """Get chats that used a specific model, with preview and feedback info."""
@@ -423,14 +437,9 @@ async def get_model_overview(
     # Get chat tags
     tag_counts: dict[str, int] = defaultdict(int)
     if chat_ids:
-        chat_metas = await Chats.get_chat_metas_by_chat_ids(
-            chat_ids,
-            include_archived=True,
-            db=db,
-        )
-        for meta in chat_metas:
-            for tag in meta.get('tags', []):
-                tag_counts[tag] += 1
+        for tags in (await Tags.get_tags_by_resources('chat', list(chat_ids), db=db)).values():
+            for tag in tags:
+                tag_counts[tag['id']] += 1
 
     # Sort by count and take top 10
     tags = [TagEntry(tag=tag, count=count) for tag, count in sorted(tag_counts.items(), key=lambda x: -x[1])[:10]]
@@ -439,14 +448,6 @@ async def get_model_overview(
 
 
 # Session Explorer
-
-
-def require_session_access(user=Depends(get_admin_user)):
-    from open_webui.config import ENABLE_ADMIN_CHAT_ACCESS
-
-    if not ENABLE_ADMIN_CHAT_ACCESS:
-        raise HTTPException(403, detail='Admin chat access is disabled')
-    return user
 
 
 def validate_session_range(start_date, end_date):
@@ -469,7 +470,7 @@ async def get_sessions(
     token_max: int | None = Query(None, ge=1),
     skip: int = Query(0, ge=0),
     limit: int = Query(25, ge=1, le=50),
-    user=Depends(require_session_access),
+    user=Depends(require_admin_chat_access),
     db: AsyncSession = Depends(get_async_session),
 ):
     from open_webui.models.analytics_sessions import list_sessions
@@ -503,7 +504,7 @@ async def get_session_messages(
     group_id: str | None = None,
     skip: int = Query(0, ge=0),
     limit: int = Query(25, ge=1, le=50),
-    user=Depends(require_session_access),
+    user=Depends(require_admin_chat_access),
     db: AsyncSession = Depends(get_async_session),
 ):
     from open_webui.models.analytics_sessions import session_messages
@@ -526,7 +527,7 @@ async def get_session_events(
     group_id: str | None = None,
     skip: int = Query(0, ge=0),
     limit: int = Query(20, ge=1, le=50),
-    user=Depends(require_session_access),
+    user=Depends(require_admin_chat_access),
     db: AsyncSession = Depends(get_async_session),
 ):
     from open_webui.models.analytics_sessions import message_events
@@ -550,7 +551,7 @@ async def get_session_trace(
     limit: int = Query(50, ge=1, le=50),
     view: Literal['all', 'tools', 'errors'] = 'all',
     include_chart: bool = False,
-    user=Depends(require_session_access),
+    user=Depends(require_admin_chat_access),
     db: AsyncSession = Depends(get_async_session),
 ):
     from open_webui.models.analytics_sessions import session_trace

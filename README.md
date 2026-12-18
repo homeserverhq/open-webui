@@ -7,7 +7,7 @@
 >
 > Open WebUI is Copyright (c) 2023- Open WebUI Inc., created by Timothy Jaeryang Baek. All rights reserved. Portions of this repository are distributed under the Open WebUI License and prior licenses; see [LICENSE](./LICENSE), [LICENSE_NOTICE](./LICENSE_NOTICE), and [LICENSE_HISTORY](./LICENSE_HISTORY) for the applicable terms. Modifications made in this fork are provided under those terms.
 
-<p>Open WebUI is <a href="https://docs.openwebui.com/"><strong>a home for AI</strong></a>: an extensible, easy-to-use, self-hosted platform built to run entirely offline. Connect local models through Ollama or use OpenAI-compatible APIs for local and cloud models.</p>
+<p>Open WebUI is <a href="https://docs.openwebui.com/"><strong>a home for AI</strong></a>: an extensible, easy-to-use, self-hosted platform built to run entirely offline. Connect local models through Ollama, use OpenAI-compatible APIs for local and cloud models, or add agents through <a href="https://docs.openwebui.com/features/open-terminal/agents">Agent Client Protocol (ACP)</a>.</p>
 
 [English](README.md) |
 [简体中文](README.zh.md) |

@@ -148,8 +148,12 @@ export const getUsers = async (
 	query?: string,
 	orderBy?: string,
 	direction?: string,
+	role?: string,
+	groupId?: string,
 	page = 1,
-	signal?: AbortSignal
+	signal?: AbortSignal,
+	// Active users, archived ones (true), or both (null).
+	archived: boolean | null = false
 ) => {
 	let error = null;
 	let res = null;
@@ -157,6 +161,18 @@ export const getUsers = async (
 	const searchParams = new URLSearchParams();
 
 	searchParams.set('page', `${page}`);
+
+	if (archived !== null) {
+		searchParams.set('archived', `${archived}`);
+	}
+
+	if (role) {
+		searchParams.set('role', role);
+	}
+
+	if (groupId) {
+		searchParams.set('group_id', groupId);
+	}
 
 	if (query) {
 		searchParams.set('query', query);
@@ -358,6 +374,21 @@ export const getUserInfoById = async (token: string, userId: string) => {
 	}
 
 	return res;
+};
+
+// Sets the session user's profile banner, or removes it when no image is given.
+export const updateUserBanner = async (token: string, image: File | null) => {
+	const data = new FormData();
+	if (image) data.append('file', image);
+
+	const res = await fetch(`${WEBUI_API_BASE_URL}/users/user/profile/banner`, {
+		method: image ? 'POST' : 'DELETE',
+		headers: { Authorization: `Bearer ${token}` },
+		...(image ? { body: data } : {})
+	});
+	const body = await res.json();
+	if (!res.ok) throw body.detail;
+	return body as { profile_banner_image_url: string | null };
 };
 
 export const updateUserStatus = async (token: string, formData: object) => {
@@ -575,6 +606,37 @@ export const deleteUserById = async (token: string, userId: string) => {
 	return res;
 };
 
+// Archiving signs the user out and keeps them out, frees their seat and keeps all their data.
+export const archiveUserById = async (token: string, userId: string, archive = true) => {
+	let error = null;
+
+	const res = await fetch(
+		`${WEBUI_API_BASE_URL}/users/${userId}/${archive ? 'archive' : 'restore'}`,
+		{
+			method: 'POST',
+			headers: {
+				'Content-Type': 'application/json',
+				Authorization: `Bearer ${token}`
+			}
+		}
+	)
+		.then(async (res) => {
+			if (!res.ok) throw await res.json();
+			return res.json();
+		})
+		.catch((err) => {
+			console.error(err);
+			error = err.detail;
+			return null;
+		});
+
+	if (error) {
+		throw error;
+	}
+
+	return res;
+};
+
 type UserUpdateForm = {
 	role: string;
 	profile_image_url: string;
@@ -689,6 +751,7 @@ export type UserUsageResponse = {
 		current_streak: number;
 		longest_streak: number;
 		total_chats: number;
+		period_chats: number;
 		active_days: number;
 		models_used: number;
 		messages: number;
@@ -718,6 +781,7 @@ export type UserUsageResponse = {
 		end_date: number;
 		days: number;
 	};
+	first_message_at: number | null;
 };
 
 export const getUserUsage = async (
@@ -753,6 +817,20 @@ export const getUserUsage = async (
 	}
 
 	return res;
+};
+
+/** The last year, one entry per day. */
+export type UserDailyUsage = { heatmap: UserUsageHeatmapEntry[]; current_streak: number };
+
+export const getUserDailyUsage = async (token: string): Promise<UserDailyUsage> => {
+	const res = await fetch(`${WEBUI_API_BASE_URL}/users/usage/daily`, {
+		headers: {
+			Accept: 'application/json',
+			Authorization: `Bearer ${token}`
+		}
+	});
+	if (!res.ok) throw await res.json();
+	return res.json();
 };
 
 export const revokeUserSessions = async (token: string, userId: string) => {

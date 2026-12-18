@@ -150,15 +150,17 @@ INSTANCE_ID = os.getenv('INSTANCE_ID', str(uuid4()))
 
 ENABLE_DB_MIGRATIONS = os.getenv('ENABLE_DB_MIGRATIONS', 'True').lower() == 'true'
 
-# Swap the JSON encoder/decoder used across the app (HTTP request bodies, JSONResponse
-# bodies, upstream provider responses, socket.io payloads) from the stdlib `json` module
-# to orjson. Faster, but stricter: see open_webui/utils/json_codec.py for the differences.
-ENABLE_ORJSON = os.getenv('ENABLE_ORJSON', 'True').lower() == 'true'
+# Parse JSON across the app (HTTP request bodies, upstream provider responses, socket.io
+# payloads, DB JSON columns) with jiter instead of the stdlib `json` module. Serializing
+# stays stdlib either way: see open_webui/utils/json_codec.py.
+ENABLE_JITER = os.getenv('ENABLE_JITER', 'True').lower() == 'true'
 
 
 # Function to parse each section
 def parse_section(section):
     items = []
+    if section is None:
+        return items
     for li in section.find_all('li'):
         # Extract raw HTML string
         raw_html = str(li)
@@ -182,6 +184,9 @@ try:
 
 except Exception:
     changelog_content = (pkgutil.get_data('open_webui', 'CHANGELOG.md') or b'').decode()
+
+# Keep the file header and the five versions the popup shows
+changelog_content = '\n## ['.join(changelog_content.split('\n## [', 6)[:6])
 
 # Convert markdown content to HTML
 html_content = markdown.markdown(changelog_content)
@@ -290,6 +295,9 @@ elif DATABASE_TYPE == 'sqlite+sqlcipher' and not os.getenv('DATABASE_URL'):
 if 'postgres://' in DATABASE_URL:
     DATABASE_URL = DATABASE_URL.replace('postgres://', 'postgresql://')
 
+# Lets migrations bypass a pooler such as PgBouncer
+DATABASE_MIGRATION_URL = os.getenv('DATABASE_MIGRATION_URL', DATABASE_URL).replace('postgres://', 'postgresql://')
+
 DATABASE_SCHEMA = os.getenv('DATABASE_SCHEMA', None)
 DATABASE_ENABLE_IAM_TOKEN_AUTH = os.getenv('DATABASE_ENABLE_IAM_TOKEN_AUTH', 'False').lower() == 'true'
 
@@ -359,15 +367,23 @@ RESET_CONFIG_ON_START = os.getenv('RESET_CONFIG_ON_START', 'False').lower() == '
 ENABLE_REALTIME_CHAT_SAVE = os.getenv('ENABLE_REALTIME_CHAT_SAVE', 'False').lower() == 'true'
 ENABLE_QUERIES_CACHE = os.getenv('ENABLE_QUERIES_CACHE', 'False').lower() == 'true'
 ENABLE_ADMIN_CHAT_ACCESS = os.getenv('ENABLE_ADMIN_CHAT_ACCESS', 'True').lower() == 'true'
-RAG_SYSTEM_CONTEXT = os.getenv('RAG_SYSTEM_CONTEXT', 'False').lower() == 'true'
+RETRIEVAL_SYSTEM_CONTEXT = (
+    os.getenv('RETRIEVAL_SYSTEM_CONTEXT', os.getenv('RAG_SYSTEM_CONTEXT', 'False')).lower() == 'true'
+)
 
 # Empty by default: chunk metadata also holds internal bookkeeping (file hashes, collection names, scores).
-RAG_SOURCE_METADATA_KEYS = [key.strip() for key in os.getenv('RAG_SOURCE_METADATA_KEYS', '').split(',') if key.strip()]
+RETRIEVAL_SOURCE_METADATA_KEYS = [
+    key.strip()
+    for key in os.getenv('RETRIEVAL_SOURCE_METADATA_KEYS', os.getenv('RAG_SOURCE_METADATA_KEYS', '')).split(',')
+    if key.strip()
+]
 
 # Redis
 
 REDIS_URL = os.getenv('REDIS_URL', '')
 REDIS_CLUSTER = os.getenv('REDIS_CLUSTER', 'False').lower() == 'true'
+# refresh cluster topology from REDIS_URL, not from node IPs that managed clusters replace during maintenance
+REDIS_CLUSTER_DYNAMIC_STARTUP_NODES = os.getenv('REDIS_CLUSTER_DYNAMIC_STARTUP_NODES', 'False').lower() == 'true'
 
 REDIS_KEY_PREFIX = os.getenv('REDIS_KEY_PREFIX', 'open-webui')
 
@@ -658,22 +674,23 @@ try:
 except (ValueError, TypeError):
     AIOHTTP_CLIENT_TIMEOUT_TOOL_SERVER_DATA = 10
 
-# Terminal requests can provision a container before returning metadata.
-AIOHTTP_CLIENT_TIMEOUT_TERMINAL = os.getenv(
-    'AIOHTTP_CLIENT_TIMEOUT_TERMINAL',
-    os.getenv('AIOHTTP_CLIENT_TIMEOUT_TOOL_SERVER_DATA', '60'),
+# Machine requests can provision a container before returning metadata.
+# AIOHTTP_CLIENT_TIMEOUT_TERMINAL is the former name, still read as a fallback.
+AIOHTTP_CLIENT_TIMEOUT_MACHINE = os.getenv(
+    'AIOHTTP_CLIENT_TIMEOUT_MACHINE',
+    os.getenv('AIOHTTP_CLIENT_TIMEOUT_TERMINAL', os.getenv('AIOHTTP_CLIENT_TIMEOUT_TOOL_SERVER_DATA', '60')),
 )
 
-if AIOHTTP_CLIENT_TIMEOUT_TERMINAL == '':
-    AIOHTTP_CLIENT_TIMEOUT_TERMINAL = None
+if AIOHTTP_CLIENT_TIMEOUT_MACHINE == '':
+    AIOHTTP_CLIENT_TIMEOUT_MACHINE = None
 else:
     try:
-        AIOHTTP_CLIENT_TIMEOUT_TERMINAL = int(AIOHTTP_CLIENT_TIMEOUT_TERMINAL)
+        AIOHTTP_CLIENT_TIMEOUT_MACHINE = int(AIOHTTP_CLIENT_TIMEOUT_MACHINE)
     except (ValueError, TypeError):
-        AIOHTTP_CLIENT_TIMEOUT_TERMINAL = 60
+        AIOHTTP_CLIENT_TIMEOUT_MACHINE = 60
 
-if AIOHTTP_CLIENT_TIMEOUT_TERMINAL is not None and AIOHTTP_CLIENT_TIMEOUT_TERMINAL <= 0:
-    AIOHTTP_CLIENT_TIMEOUT_TERMINAL = None
+if AIOHTTP_CLIENT_TIMEOUT_MACHINE is not None and AIOHTTP_CLIENT_TIMEOUT_MACHINE <= 0:
+    AIOHTTP_CLIENT_TIMEOUT_MACHINE = None
 
 AIOHTTP_FILE_STREAM_CHUNK_SIZE = os.getenv('AIOHTTP_FILE_STREAM_CHUNK_SIZE', str(1024 * 1024))
 try:
@@ -699,6 +716,16 @@ else:
         AIOHTTP_CLIENT_TIMEOUT_TOOL_SERVER = int(AIOHTTP_CLIENT_TIMEOUT_TOOL_SERVER)
     except Exception:
         AIOHTTP_CLIENT_TIMEOUT_TOOL_SERVER = AIOHTTP_CLIENT_TIMEOUT
+
+AIOHTTP_CLIENT_TIMEOUT_EMBEDDING = os.getenv('AIOHTTP_CLIENT_TIMEOUT_EMBEDDING', '')
+
+if AIOHTTP_CLIENT_TIMEOUT_EMBEDDING == '':
+    AIOHTTP_CLIENT_TIMEOUT_EMBEDDING = AIOHTTP_CLIENT_TIMEOUT
+else:
+    try:
+        AIOHTTP_CLIENT_TIMEOUT_EMBEDDING = int(AIOHTTP_CLIENT_TIMEOUT_EMBEDDING)
+    except Exception:
+        AIOHTTP_CLIENT_TIMEOUT_EMBEDDING = AIOHTTP_CLIENT_TIMEOUT
 
 # Timeout (in seconds) for each MCP protocol request other than a tool call:
 # the legacy initialize handshake, tool listing and resource reads. Raise it
@@ -742,22 +769,30 @@ except ValueError:
 
 # Target chunks buffered before insertion, rounded up to a whole embedding batch.
 try:
-    RAG_EMBEDDING_BUFFER_SIZE = int(os.getenv('RAG_EMBEDDING_BUFFER_SIZE', '1000'))
-    if RAG_EMBEDDING_BUFFER_SIZE <= 0:
+    EMBEDDING_BUFFER_SIZE = int(os.getenv('EMBEDDING_BUFFER_SIZE', os.getenv('RAG_EMBEDDING_BUFFER_SIZE', '1000')))
+    if EMBEDDING_BUFFER_SIZE <= 0:
         raise ValueError
 except ValueError:
-    log.warning('RAG_EMBEDDING_BUFFER_SIZE must be a positive integer. Defaulting to 1000.')
-    RAG_EMBEDDING_BUFFER_SIZE = 1000
+    log.warning('EMBEDDING_BUFFER_SIZE must be a positive integer. Defaulting to 1000.')
+    EMBEDDING_BUFFER_SIZE = 1000
 
-RAG_EMBEDDING_TIMEOUT = os.getenv('RAG_EMBEDDING_TIMEOUT', '')
+try:
+    EMBEDDING_MAX_RETRIES = int(os.getenv('EMBEDDING_MAX_RETRIES', '2'))
+    if EMBEDDING_MAX_RETRIES < 0:
+        raise ValueError
+except ValueError:
+    log.warning('EMBEDDING_MAX_RETRIES must be a non-negative integer. Defaulting to 2.')
+    EMBEDDING_MAX_RETRIES = 2
 
-if RAG_EMBEDDING_TIMEOUT == '':
-    RAG_EMBEDDING_TIMEOUT = None
+EMBEDDING_TIMEOUT = os.getenv('EMBEDDING_TIMEOUT', os.getenv('RAG_EMBEDDING_TIMEOUT', ''))
+
+if EMBEDDING_TIMEOUT == '':
+    EMBEDDING_TIMEOUT = None
 else:
     try:
-        RAG_EMBEDDING_TIMEOUT = int(RAG_EMBEDDING_TIMEOUT)
+        EMBEDDING_TIMEOUT = int(EMBEDDING_TIMEOUT)
     except Exception:
-        RAG_EMBEDDING_TIMEOUT = None
+        EMBEDDING_TIMEOUT = None
 
 
 # Auth
@@ -850,11 +885,14 @@ ENABLE_RETRIEVAL_UNSCOPED_COLLECTIONS = os.getenv('ENABLE_RETRIEVAL_UNSCOPED_COL
 
 # Falls back to the upload size limit, because a document cannot legitimately carry more metadata
 # than the file itself is allowed to be. Left unbounded, a small archive that expands enormously
-# during extraction can exhaust memory. RAG_FILE_MAX_SIZE is in MB.
-RAG_METADATA_MAX_VALUE_CHARS = (
-    int(os.getenv('RAG_METADATA_MAX_VALUE_CHARS'))
-    if os.getenv('RAG_METADATA_MAX_VALUE_CHARS')
-    else ((int(os.getenv('RAG_FILE_MAX_SIZE', '0')) or 0) * 1024 * 1024 or None)
+# during extraction can exhaust memory. FILE_MAX_SIZE is in MB.
+VECTOR_METADATA_MAX_VALUE_CHARS = os.getenv(
+    'VECTOR_METADATA_MAX_VALUE_CHARS', os.getenv('RAG_METADATA_MAX_VALUE_CHARS')
+)
+VECTOR_METADATA_MAX_VALUE_CHARS = (
+    int(VECTOR_METADATA_MAX_VALUE_CHARS)
+    if VECTOR_METADATA_MAX_VALUE_CHARS
+    else ((int(os.getenv('FILE_MAX_SIZE', os.getenv('RAG_FILE_MAX_SIZE', '0'))) or 0) * 1024 * 1024 or None)
 )
 
 MINERU_MAX_MARKDOWN_BYTES = (
@@ -871,7 +909,7 @@ if not isinstance(rapidocr_params, dict):
 
 RAPIDOCR_PARAMS = rapidocr_params
 
-# When enabled, skips pydub-based preprocessing (format conversion, compression,
+# When enabled, skips ffmpeg-based preprocessing (format conversion, compression,
 # and chunked splitting) before sending files to processing engines. Useful when
 # the upstream provider handles these steps or when ffmpeg is unavailable.
 BYPASS_PYDUB_PREPROCESSING = USE_SLIM or os.getenv('BYPASS_PYDUB_PREPROCESSING', 'False').lower() == 'true'
@@ -1173,7 +1211,7 @@ KB_EXEC_MAX_OUTPUT_CHARS = _int_env('KB_EXEC_MAX_OUTPUT_CHARS', 30_000)
 KB_EXEC_MAX_GREP_FILES = _int_env('KB_EXEC_MAX_GREP_FILES', 200)
 # Matching lines returned by kb_exec grep and grep_knowledge_files.
 KNOWLEDGE_GREP_MAX_MATCHES = _int_env('KNOWLEDGE_GREP_MAX_MATCHES', 50)
-# Characters returned by view_file / view_knowledge_file.
+# Characters returned by view_file.
 VIEW_FILE_MAX_CHARS = _int_env('VIEW_FILE_MAX_CHARS', 100_000)
 VIEW_FILE_DEFAULT_MAX_CHARS = _int_env('VIEW_FILE_DEFAULT_MAX_CHARS', 10_000)
 
@@ -1202,6 +1240,8 @@ if OFFLINE_MODE:
     os.environ['HF_HUB_OFFLINE'] = '1'
     ENABLE_VERSION_UPDATE_CHECK = False
 
+ENABLE_RUNTIMES = os.getenv('ENABLE_RUNTIMES', 'False' if OFFLINE_MODE else 'True').lower() == 'true'
+
 # Pyodide file persistence
 
 ENABLE_PYODIDE_FILE_PERSISTENCE = os.getenv('ENABLE_PYODIDE_FILE_PERSISTENCE', 'false').lower() == 'true'
@@ -1216,6 +1256,8 @@ ENABLE_AUDIT_LOGS_FILE = os.getenv('ENABLE_AUDIT_LOGS_FILE', 'True').lower() == 
 # Defaults to the DATA_DIR/audit.log. To set AUDIT_LOGS_FILE_PATH you need to
 # provide the whole path, like: /app/audit.log
 AUDIT_LOGS_FILE_PATH = os.getenv('AUDIT_LOGS_FILE_PATH', f'{DATA_DIR}/audit.log')
+# When enabled, startup fails if audit logging is on and the audit log file cannot be opened
+ENABLE_AUDIT_LOGS_FILE_STARTUP_CHECK = os.getenv('ENABLE_AUDIT_LOGS_FILE_STARTUP_CHECK', 'False').lower() == 'true'
 # Maximum size of a file before rotating into a new log file
 AUDIT_LOG_FILE_ROTATION_SIZE = os.getenv('AUDIT_LOG_FILE_ROTATION_SIZE', '10MB')
 
@@ -1248,6 +1290,9 @@ AUDIT_INCLUDED_PATHS = [
 
 # When enabled, GET requests are also audited (disabled by default to avoid log noise)
 ENABLE_AUDIT_GET_REQUESTS = os.getenv('ENABLE_AUDIT_GET_REQUESTS', 'False').lower() == 'true'
+
+# When enabled, anonymous requests (no credential) are also audited (disabled by default, anyone can send them)
+ENABLE_AUDIT_ANONYMOUS_REQUESTS = os.getenv('ENABLE_AUDIT_ANONYMOUS_REQUESTS', 'False').lower() == 'true'
 
 
 # OpenTelemetry

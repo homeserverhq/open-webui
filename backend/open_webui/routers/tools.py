@@ -16,40 +16,48 @@ from open_webui.env import (
     AIOHTTP_CLIENT_TIMEOUT,
     ENABLE_TOOL_SERVERS,
     ENABLE_TOOLS,
+    PROFILE_IMAGE_ALLOWED_MIME_TYPES,
 )
 from open_webui.events import EVENTS, publish_event
 from open_webui.internal.db import get_async_session
 from open_webui.models.access_grants import AccessGrants
 from open_webui.models.config import Config
+from open_webui.models.files import Files
 from open_webui.models.groups import Groups
+from open_webui.models.teams import Teams
 from open_webui.models.oauth_sessions import OAuthSessions
 from open_webui.models.tool_history import ToolHistories, tool_diff
 from open_webui.models.tools import (
     ToolAccessResponse,
     ToolForm,
+    ToolMeta,
     ToolModel,
     ToolResponse,
     Tools,
     ToolUserResponse,
 )
+from open_webui.utils.tools import get_tether_tool_servers
 from open_webui.utils.access_control import (
     filter_allowed_access_grants,
     has_connection_access,
     has_permission,
     validate_access_grants,
 )
+from open_webui.utils.access_control.files import has_access_to_file
 from open_webui.utils.auth import get_admin_user, get_verified_user
 from open_webui.utils.mcp.apps import app_csp, ui_resource_uri, verify_app_binding
 from open_webui.utils.mcp.client import tool_visible_to
 from open_webui.utils.misc import is_string_allowed
+from open_webui.utils.oauth import get_system_oauth_token
 from open_webui.utils.plugin import (
     get_tool_contents_cache,
     get_tool_module_from_cache,
     get_tools_cache,
     load_tool_module_by_id,
-    replace_imports,
     resolve_valves_schema_options,
     set_tool_module_in_cache,
+    sync_tool_sandbox_engine,
+    upgrade_source,
 )
 from open_webui.utils.tools import connect_mcp_server, get_tool_servers
 from open_webui.utils.tools import get_tool_specs as get_local_tool_specs
@@ -68,6 +76,25 @@ async def get_tool_module(request, tool_id, load_from_db=True):
     """
     tool_module, _ = await get_tool_module_from_cache(request, tool_id, load_from_db)
     return tool_module
+
+
+async def _verify_profile_image(meta: ToolMeta, user, db, previous: ToolMeta | None = None) -> None:
+    url = getattr(meta, 'profile_image_url', None)
+    if not url or not url.startswith('/api/v1/files/'):
+        return
+    # Sharing a tool shares its image, so it must be a file the user can read.
+    file_id = url.split('/')[-2]
+    file = await Files.get_file_by_id(file_id, db=db)
+    if not file or (
+        url != getattr(previous, 'profile_image_url', None)
+        and user.role != 'admin'
+        and file.user_id != user.id
+        and not await has_access_to_file(file_id, 'read', user, db=db)
+    ):
+        raise HTTPException(status_code=403, detail='Image is not accessible.')
+    content_type = (file.meta or {}).get('content_type')
+    if not isinstance(content_type, str) or content_type not in PROFILE_IMAGE_ALLOWED_MIME_TYPES:
+        raise HTTPException(status_code=400, detail='Profile image must be a supported image.')
 
 
 # Get Tools
@@ -115,6 +142,23 @@ async def get_tools(
                 )
             )
 
+    # Tool servers that forward the user's SSO token fail once that SSO session is gone.
+    # Only flag them for browsers signed in through SSO, where signing in again fixes it.
+    oauth_session_expired = (
+        ENABLE_TOOL_SERVERS
+        and 'oauth_session_id' in request.cookies
+        and any(
+            connection.get('auth_type') == 'system_oauth' and (connection.get('config') or {}).get('enable')
+            for connection in await Config.get('tool_server.connections', [])
+        )
+        and await get_system_oauth_token(request, user) is None
+    )
+
+    def get_system_oauth_status(auth_type: str) -> dict:
+        if auth_type == 'system_oauth' and oauth_session_expired:
+            return {'authenticated': False, 'auth_type': 'system_oauth'}
+        return {}
+
     # OpenAPI Tool Servers
     server_connections = {}
     for server in await get_tool_servers(request):
@@ -142,6 +186,11 @@ async def get_tools(
                     'name': server.get('openapi', {}).get('info', {}).get('title', 'Tool Server'),
                     'meta': {
                         'description': server.get('openapi', {}).get('info', {}).get('description', ''),
+                        **(
+                            {'profile_image_url': url}
+                            if (url := (connection.get('info') or {}).get('profile_image_url'))
+                            else {}
+                        ),
                     },
                     'specs': [
                         spec
@@ -150,6 +199,7 @@ async def get_tools(
                     ],
                     'updated_at': int(time.time()),
                     'created_at': int(time.time()),
+                    **get_system_oauth_status(connection.get('auth_type')),
                 }
             )
         )
@@ -162,7 +212,7 @@ async def get_tools(
             auth_type = server.get('auth_type', 'none')
 
             session_token = None
-            if auth_type in ('oauth_2.1', 'oauth_2.1_static') and server_id:
+            if auth_type in ('oauth_2.1', 'oauth_2.1_static', 'oauth_2.1_cimd') and server_id:
                 splits = server_id.split(':')
                 server_id = splits[-1] if len(splits) > 1 else server_id
 
@@ -178,9 +228,10 @@ async def get_tools(
                     **{
                         'id': tool_id,
                         'user_id': tool_id,
-                        'name': info.get('name', 'MCP Tool Server'),
+                        'name': info.get('name') or 'MCP Tool Server',
                         'meta': {
                             'description': info.get('description', ''),
+                            **({'profile_image_url': url} if (url := info.get('profile_image_url')) else {}),
                         },
                         'updated_at': int(time.time()),
                         'created_at': int(time.time()),
@@ -188,9 +239,10 @@ async def get_tools(
                             {
                                 'authenticated': session_token is not None,
                             }
-                            if auth_type in ('oauth_2.1', 'oauth_2.1_static')
+                            if auth_type in ('oauth_2.1', 'oauth_2.1_static', 'oauth_2.1_cimd')
                             else {}
                         ),
+                        **get_system_oauth_status(auth_type),
                     }
                 )
             )
@@ -206,6 +258,31 @@ async def get_tools(
                 user_group_ids,
             )
         ]
+
+    # Tool servers the user added in Tether, reached through it.
+    for server in await get_tether_tool_servers(user):
+        tools.append(
+            ToolUserResponse(
+                id=f'server:tether:{server["id"]}',
+                user_id=user.id,
+                name=server['name'],
+                meta={'description': ''},
+                updated_at=int(time.time()),
+                created_at=int(time.time()),
+            )
+        )
+
+    for server in await get_tether_tool_servers(user, 'mcp'):
+        tools.append(
+            ToolUserResponse(
+                id=f'server:mcp:tether:{server["id"]}',
+                user_id=user.id,
+                name=server['name'],
+                meta={'description': ''},
+                updated_at=int(time.time()),
+                created_at=int(time.time()),
+            )
+        )
 
     if query:
         q = query.casefold()
@@ -333,6 +410,7 @@ async def get_tool_list(user=Depends(get_verified_user), db: AsyncSession = Depe
         if bypass_access_control
         else {group.id for group in await Groups.get_groups_by_member_id(user.id, db=db, include_inherited=True)}
     )
+    user_team_ids = set() if bypass_access_control else await Teams.get_team_ids_by_member_id(user.id, db=db)
     tools = await Tools.get_tools(
         defer_content=True,
         db=db,
@@ -350,6 +428,7 @@ async def get_tool_list(user=Depends(get_verified_user), db: AsyncSession = Depe
                 and (
                     (g.principal_type == 'user' and (g.principal_id == user.id or g.principal_id == '*'))
                     or (g.principal_type == 'group' and g.principal_id in user_group_ids)
+                    or (g.principal_type == 'team' and g.principal_id in user_team_ids)
                 )
                 for g in tool.access_grants
             )
@@ -537,8 +616,13 @@ async def create_new_tools(
                 form_data.access_grants,
                 resource_type='tool',
             )
+            try:
+                await _verify_profile_image(form_data.meta, user, db)
+            except HTTPException:
+                form_data.meta.profile_image_url = None
 
-            form_data.content = replace_imports(form_data.content)
+            form_data.content = upgrade_source(form_data.content)
+            await sync_tool_sandbox_engine(request)
             tool_module, frontmatter, source_module = await load_tool_module_by_id(
                 form_data.id, content=form_data.content
             )
@@ -674,8 +758,10 @@ async def _update_tool(request, id, form_data, user, db, version_id=None):
         raise HTTPException(401, ERROR_MESSAGES.UNAUTHORIZED)
 
     try:
+        await _verify_profile_image(form_data.meta, user, db, tools.meta)
         if version_id is None:
-            form_data.content = replace_imports(form_data.content)
+            form_data.content = upgrade_source(form_data.content)
+        await sync_tool_sandbox_engine(request)
         tool_module, frontmatter, source_module = await load_tool_module_by_id(id, content=form_data.content)
         form_data.meta.manifest = frontmatter
         form_data.meta.has_user_valves = hasattr(tool_module, 'UserValves')
@@ -1204,4 +1290,6 @@ async def set_tool_production(
         saved = ToolForm(id=id, **entry.snapshot)
     except ValueError as error:
         raise HTTPException(400, str(error)) from error
+    if (entry.snapshot.get('meta') or {}).get('profile_image_url') != getattr(saved.meta, 'profile_image_url', None):
+        raise HTTPException(status_code=400, detail='Profile image must be a supported image.')
     return await _update_tool(request, id, saved, user, db, version_id=entry.id)

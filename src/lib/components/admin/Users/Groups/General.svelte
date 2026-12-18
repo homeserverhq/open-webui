@@ -10,16 +10,15 @@
 	import ChevronDown from '$lib/components/icons/ChevronDown.svelte';
 	import Check from '$lib/components/icons/Check.svelte';
 	import Search from '$lib/components/icons/Search.svelte';
-	import Tooltip from '$lib/components/common/Tooltip.svelte';
+	import SettingsSelect from '$lib/components/common/SettingsSelect.svelte';
+	import UserSettingRow from '$lib/components/chat/Settings/UserSettingRow.svelte';
 
 	const i18n = getContext<import('svelte/store').Writable<import('i18next').i18n>>('i18n');
 
 	export let name = '';
-	export let color = '';
 	export let description = '';
 	export let data: Record<string, any> = {};
 
-	export let edit = false;
 	export let groupId: string | undefined = undefined;
 	export let groups: import('../Groups.svelte').GroupListItem[] = [];
 	export let parent_group_id: string | null = null;
@@ -74,34 +73,41 @@
 	}
 	let inheritedModelIds: string[] = [];
 	let inheritedModelSource = '';
-	export let onDelete: Function = () => {};
 </script>
 
-<div class="flex gap-2">
-	<div class="flex flex-col w-full">
-		<label for="group-name" class="block mb-0.5 text-xs text-gray-500">{$i18n.t('Name')}</label>
-
-		<div class="flex-1">
-			<input
-				id="group-name"
-				class="w-full text-sm bg-transparent placeholder:text-gray-300 dark:placeholder:text-gray-700 outline-hidden"
-				type="text"
-				bind:value={name}
-				placeholder={$i18n.t('Group Name')}
-				autocomplete="off"
-				required
-			/>
-		</div>
-	</div>
+<!-- Edit Team's General tab: name and description fields, then the Settings rows. -->
+<div class="mt-1 flex w-full flex-col">
+	<label for="group-name" class="mb-1 block text-xs text-base-500">{$i18n.t('Name')}</label>
+	<input
+		id="group-name"
+		class="w-full bg-transparent text-sm outline-hidden placeholder:text-base-300 dark:placeholder:text-base-700"
+		type="text"
+		bind:value={name}
+		placeholder={$i18n.t('Group Name')}
+		autocomplete="off"
+		required
+	/>
 </div>
 
-<div class="my-3 space-y-1">
-	<div class="flex items-center justify-between gap-3">
-		<Tooltip content={$i18n.t('Members of this group inherit access from its parent groups.')}>
-			<label for="group-parent" class="text-xs shrink-0 text-gray-500"
-				>{$i18n.t('Parent group')}</label
-			>
-		</Tooltip>
+<div class="my-2">
+	<label for="group-description" class="mb-1 block text-xs text-base-500">
+		{$i18n.t('Description')}
+	</label>
+	<Textarea
+		id="group-description"
+		ariaLabel={$i18n.t('Description')}
+		className="w-full bg-transparent text-sm outline-hidden placeholder:text-base-300 dark:placeholder:text-base-700"
+		placeholder={$i18n.t('Group Description')}
+		bind:value={description}
+	/>
+</div>
+
+<div class="mt-3 mb-1 flex flex-col gap-2">
+	<UserSettingRow
+		label={$i18n.t('Parent group')}
+		description={$i18n.t('Members of this group inherit access from its parent groups.')}
+		let:labelId
+	>
 		<Dropdown
 			align="end"
 			bind:show={showParents}
@@ -111,20 +117,30 @@
 				if (!open) parentSearch = '';
 			}}
 		>
+			<!-- SettingsSelect's trigger look. -->
 			<button
-				id="group-parent"
+				id={`${labelId}-control`}
 				type="button"
 				aria-haspopup="menu"
 				aria-expanded={showParents}
-				class="flex max-w-64 items-center gap-1.5 rounded-lg px-1.5 py-1 text-sm text-gray-700 transition hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-900"
+				class="flex h-7 max-w-56 items-center gap-1.5 rounded-lg border border-base-100/50 bg-base-50/40 ps-2.5 pe-2 text-xs text-base-700 transition-colors dark:border-base-0/[0.04] dark:bg-base-0/[0.03] dark:text-base-300"
 			>
 				<span class="min-w-0 flex-1 truncate">{selectedParent?.name ?? $i18n.t('No parent')}</span>
-				<ChevronDown className="size-3.5 shrink-0 text-gray-400" />
+				<ChevronDown className="size-3 shrink-0 text-base-400" />
 			</button>
 			<div slot="content">
 				<DropdownMenu className="w-full">
 					<div class="flex items-center gap-2 px-2 py-2">
-						<Search className="size-3.5 shrink-0 text-gray-400" />
+						<Search className="size-3.5 shrink-0 text-base-400" />
+						<div class="sr-only" aria-live="polite" aria-atomic="true">
+							{#if parentSearch}
+								{candidates.length === 0
+									? $i18n.t('No groups found')
+									: candidates.length === 1
+										? $i18n.t('1 item')
+										: $i18n.t('{{count}} items', { count: candidates.length })}
+							{/if}
+						</div>
 						<input
 							aria-label={$i18n.t('Search parent groups')}
 							placeholder={$i18n.t('Search parent groups')}
@@ -136,7 +152,7 @@
 						type="button"
 						role="menuitemradio"
 						aria-checked={!parent_group_id}
-						class="my-1 flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-sm hover:bg-gray-100 dark:hover:bg-gray-800"
+						class="my-1 flex w-full items-center gap-2 rounded-lg px-2 py-2 text-start text-sm hover:bg-base-100 dark:hover:bg-base-800"
 						on:click={() => {
 							parent_group_id = null;
 							showParents = false;
@@ -150,7 +166,7 @@
 							type="button"
 							role="menuitemradio"
 							aria-checked={candidate.id === parent_group_id}
-							class="relative flex w-full items-center gap-2 rounded-lg py-2 pr-2 text-left text-sm hover:bg-gray-100 dark:hover:bg-gray-800"
+							class="relative flex w-full items-center gap-2 rounded-lg py-2 pe-2 text-start text-sm hover:bg-base-100 dark:hover:bg-base-800"
 							title={candidate.path}
 							on:click={() => {
 								parent_group_id = candidate.id;
@@ -159,8 +175,8 @@
 						>
 							{#if candidate.ancestor_ids.length}<span
 									aria-hidden="true"
-									class="absolute top-0 h-1/2 w-2 border-b border-l border-gray-200 dark:border-gray-700"
-									style:left={`${Math.min(candidate.ancestor_ids.length, 6) * 16 - 4}px`}
+									class="absolute top-0 h-1/2 w-2 border-b border-s border-base-200 dark:border-base-700"
+									style:inset-inline-start={`${Math.min(candidate.ancestor_ids.length, 6) * 16 - 4}px`}
 								></span>{/if}
 							<span
 								class="flex-1 truncate"
@@ -169,29 +185,25 @@
 							>
 							{#if candidate.id === parent_group_id}<Check className="size-4 shrink-0" />{/if}
 						</button>
-					{:else}<p class="px-2 py-3 text-xs text-gray-500">{$i18n.t('No groups found')}</p>{/each}
+					{:else}<p class="px-2 py-3 text-xs text-base-500">{$i18n.t('No groups found')}</p>{/each}
 				</DropdownMenu>
 			</div>
 		</Dropdown>
-	</div>
-</div>
+	</UserSettingRow>
 
-<div class="mb-3 space-y-1">
-	<div class="flex items-center justify-between gap-3">
-		<Tooltip
-			content={$i18n.t(
-				'Leave unset to inherit default models. Personal model selections take precedence.'
-			)}
-		>
-			<label for="model-selector-group-defaults-button" class="shrink-0 text-xs text-gray-500"
-				>{$i18n.t('Default models')}</label
-			>
-		</Tooltip>
-		<div class="flex min-w-0 max-w-[65%] items-center gap-2">
+	<UserSettingRow
+		label={$i18n.t('Default models')}
+		description={data?.config?.default_models?.length
+			? $i18n.t('Leave unset to inherit default models. Personal model selections take precedence.')
+			: `${inheritedModelSource}${inheritedModelIds.length ? ': ' : ''}${inheritedModelIds
+					.map((id) => $baseModels.find((model) => model.id === id)?.name || id)
+					.join(', ')}`}
+	>
+		<div class="flex min-w-0 max-w-64 items-center justify-end gap-2">
 			{#if data?.config?.default_models?.length}
 				<button
 					type="button"
-					class="shrink-0 whitespace-nowrap text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-300"
+					class="shrink-0 whitespace-nowrap text-xs text-base-500 hover:text-base-700 dark:hover:text-base-300"
 					on:click={() => {
 						data = { ...data, config: { ...data.config, default_models: [] } };
 					}}
@@ -199,113 +211,39 @@
 					{$i18n.t('Inherit')}
 				</button>
 			{/if}
-			<div class="min-w-0 flex-1">
+			<div class="min-w-0">
 				<ModelSelector
 					id="group-defaults"
 					items={modelItems}
 					bind:values={data.config.default_models}
+					multipleEnabled={true}
 					compareEnabled={true}
 					selectionOnly={true}
 					includeHidden={true}
 					placeholder={$i18n.t('Inherit')}
-					triggerClassName="text-sm"
+					triggerClassName="text-xs"
 					align="end"
 				/>
 			</div>
 		</div>
-	</div>
-	{#if !data?.config?.default_models?.length}
-		<p class="text-xs text-gray-500">
-			{inheritedModelSource}{inheritedModelIds.length ? ': ' : ''}{inheritedModelIds
-				.map((id) => $baseModels.find((model) => model.id === id)?.name || id)
-				.join(', ')}
-		</p>
-	{/if}
+	</UserSettingRow>
+
+	<UserSettingRow label={$i18n.t('Who can share to this group')} let:labelId>
+		<SettingsSelect
+			id={`${labelId}-control`}
+			aria-labelledby={labelId}
+			value={String(data?.config?.share ?? 'members')}
+			on:change={(e) => {
+				const value = (e.target as HTMLSelectElement).value;
+				data.config = {
+					...(data?.config ?? {}),
+					share: value === 'true' ? true : value === 'false' ? false : value
+				};
+			}}
+		>
+			<option value="false">{$i18n.t('No one')}</option>
+			<option value="members">{$i18n.t('Members')}</option>
+			<option value="true">{$i18n.t('Anyone')}</option>
+		</SettingsSelect>
+	</UserSettingRow>
 </div>
-
-<!-- <div class="flex flex-col w-full mt-2">
-	<div class=" mb-1 text-xs text-gray-500">{$i18n.t('Color')}</div>
-
-	<div class="flex-1">
-		<Tooltip content={$i18n.t('Hex Color - Leave empty for default color')} placement="top-start">
-			<div class="flex gap-0.5">
-				<div class="text-gray-500">#</div>
-
-				<input
-					class="w-full text-sm bg-transparent placeholder:text-gray-300 dark:placeholder:text-gray-700 outline-hidden"
-					type="text"
-					bind:value={color}
-					placeholder={$i18n.t('Hex Color')}
-					autocomplete="off"
-				/>
-			</div>
-		</Tooltip>
-	</div>
-</div> -->
-
-<div class="flex flex-col w-full mt-2">
-	<div class=" mb-1 text-xs text-gray-500">{$i18n.t('Description')}</div>
-
-	<div class="flex-1">
-		<Textarea
-			className="w-full text-sm bg-transparent placeholder:text-gray-300 dark:placeholder:text-gray-700 outline-hidden resize-none"
-			rows={4}
-			bind:value={description}
-			placeholder={$i18n.t('Group Description')}
-		/>
-	</div>
-</div>
-
-<hr class="border-gray-50 dark:border-gray-850/30 my-1" />
-
-<div class="flex flex-col w-full mt-2">
-	<div class=" mb-1 text-xs text-gray-500">{$i18n.t('Setting')}</div>
-
-	<div>
-		<div class=" flex w-full justify-between">
-			<label for="group-share" class=" self-center text-xs">
-				{$i18n.t('Who can share to this group')}
-			</label>
-
-			<div class="flex items-center gap-2 p-1">
-				<select
-					id="group-share"
-					class="text-sm bg-transparent outline-hidden rounded-lg pl-2 pr-5"
-					value={data?.config?.share ?? 'members'}
-					on:change={(e) => {
-						const value = e.currentTarget.value;
-						let shareValue;
-						if (value === 'false') {
-							shareValue = false;
-						} else if (value === 'true') {
-							shareValue = true;
-						} else {
-							shareValue = value;
-						}
-						data.config = { ...(data?.config ?? {}), share: shareValue };
-					}}
-				>
-					<option value={false}>{$i18n.t('No one')}</option>
-					<option value="members">{$i18n.t('Members')}</option>
-					<option value={true}>{$i18n.t('Anyone')}</option>
-				</select>
-			</div>
-		</div>
-	</div>
-</div>
-
-{#if edit}
-	<div class="flex flex-col w-full mt-2">
-		<div class=" mb-0.5 text-xs text-gray-500">{$i18n.t('Actions')}</div>
-
-		<div class="flex-1">
-			<button
-				class="text-xs bg-transparent hover:underline cursor-pointer"
-				type="button"
-				on:click={() => onDelete()}
-			>
-				{$i18n.t('Delete')}
-			</button>
-		</div>
-	</div>
-{/if}

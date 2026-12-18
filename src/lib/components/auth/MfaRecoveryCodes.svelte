@@ -31,28 +31,28 @@
 	};
 </script>
 
-<div class="space-y-3 text-left text-xs">
+<div class="space-y-3 text-start text-xs">
 	<div>
-		<h2 class="text-base font-medium tracking-tight text-gray-700 dark:text-gray-300">
+		<h2 class="text-base font-medium tracking-tight text-base-900 dark:text-base-100">
 			{$i18n.t('Save your recovery codes')}
 		</h2>
-		<p class="mt-1 text-xs leading-5 text-gray-500 dark:text-gray-400">
+		<p class="mt-1 text-[0.6875rem] text-base-500 dark:text-base-400">
 			{$i18n.t('Each code works once. Save them somewhere safe; they will not be shown again.')}
 		</p>
 	</div>
 	<ul
-		class="rounded-md border border-gray-100 bg-gray-50/50 px-3 py-2 font-mono text-[0.6875rem] leading-5 text-gray-600 dark:border-white/[0.06] dark:bg-white/[0.02] dark:text-gray-400"
+		class="rounded-md border border-base-100 bg-base-50/50 px-3 py-2 font-mono text-[0.6875rem] leading-5 text-base-600 dark:border-base-0/[0.06] dark:bg-base-0/[0.02] dark:text-base-400"
 	>
 		{#each codes as code}<li class="break-all select-all">{code}</li>{/each}
 	</ul>
 	<button
 		type="button"
-		class="text-[0.6875rem] text-gray-500 transition-colors hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200"
+		class="text-[0.6875rem] text-base-500 transition-colors hover:text-base-700 dark:text-base-400 dark:hover:text-base-200"
 		on:click={download}>{$i18n.t('Download recovery codes')}</button
 	>
-	<label class="flex items-center gap-2 text-[0.6875rem] text-gray-600 dark:text-gray-400"
+	<label class="flex items-center gap-2 text-[0.6875rem] text-base-600 dark:text-base-400"
 		><input
-			class="size-3 rounded-sm accent-gray-900 dark:accent-gray-100"
+			class="size-3 rounded-sm accent-base-900 dark:accent-base-100"
 			type="checkbox"
 			bind:checked={saved}
 			disabled={busy}
@@ -61,10 +61,10 @@
 	{#if error}<p role="alert" class="text-xs leading-4 text-red-600 dark:text-red-400">
 			{error}
 		</p>{/if}
-	<div class="flex justify-end text-gray-700 dark:text-gray-300">
+	<div class="flex justify-end text-base-700 dark:text-base-300">
 		<button
 			type="button"
-			class="bg-gray-700/5 hover:bg-gray-700/10 dark:bg-gray-100/5 dark:hover:bg-gray-100/10 dark:text-gray-300 dark:hover:text-gray-200 transition w-full rounded-full font-normal text-[0.8125rem] leading-5 py-2.5 disabled:opacity-50 flex items-center justify-center gap-1.5"
+			class="flex h-7 w-full items-center justify-center gap-1.5 rounded-lg bg-base-900 px-2.5 text-xs font-normal text-base-0 transition hover:bg-base-1000 disabled:opacity-60 dark:bg-base-100 dark:text-base-900 dark:hover:bg-base-0"
 			disabled={busy || !saved}
 			aria-busy={busy}
 			on:click={continueHandler}

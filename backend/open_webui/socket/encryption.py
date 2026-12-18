@@ -23,6 +23,7 @@ from open_webui.models.config import Config
 from open_webui.models.groups import Groups
 from open_webui.models.users import Users
 from open_webui.utils.access_control import combine_permissions, fill_missing_permissions
+from open_webui.utils.auth import is_verified_user
 
 MAX_PACKET = 1024 * 1024
 TTL = 90
@@ -122,7 +123,7 @@ class Relay:
         auth = await self.authenticate(sid, wait_for_disconnect=False)
         require(auth and auth.get('id'))
         user = await Users.get_user_by_id(auth['id'])
-        require(user and user.role in ('user', 'admin'))
+        require(is_verified_user(user))
         record = await Channels.get_channel_by_id(channel)
         require(record and (record.type == 'dm' or (record.type == 'group' and record.is_private is True)))
         require(await Channels.is_user_channel_member(channel, user.id))
@@ -156,8 +157,13 @@ class Relay:
 
     async def invite(self, state, channel):
         await self.sio.emit(
-            'encryption:available',
-            {'channel': channel, 'session': state['session'] if state else None},
+            'events',
+            {
+                'data': {
+                    'type': 'encryption:available',
+                    'data': {'channel': channel, 'session': state['session'] if state else None},
+                }
+            },
             room=f'channel:{channel}',
         )
 
@@ -187,7 +193,7 @@ class Relay:
         if not config['channels.enable'] or not config['channels.encryption.enable']:
             return {}
         defaults = fill_missing_permissions(deepcopy(config['user.permissions'] or {}), DEFAULT_USER_PERMISSIONS)
-        users = await Users.get_users_by_user_ids(list(set(user_ids)))
+        users = [u for u in await Users.get_users_by_user_ids(list(set(user_ids))) if is_verified_user(u)]
         groups = await Groups.get_groups_by_member_ids(
             [u.id for u in users if u.role == 'user'], include_inherited=True
         )
@@ -363,6 +369,7 @@ class Relay:
                     return await self.reserve(action, sid, user, channel, data, state)
                 require(state and data.get('session') == state['session'] and self.local.get(sid) == channel)
                 pid = data.get('participation')
+                require(isinstance(pid, str))
                 member = state['members'].get(pid)
                 require(member and member['sid'] == sid and member['user'] == user.id)
                 member['seen'] = time.time()

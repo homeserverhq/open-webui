@@ -10,6 +10,10 @@
 
 	let toolLabels;
 	$: toolLabels = {
+		visualizations: {
+			label: $i18n.t('settings.admin.models.builtinTools.visualizations.label'),
+			description: $i18n.t('settings.admin.models.builtinTools.visualizations.description')
+		},
 		time: {
 			label: $i18n.t('settings.admin.models.builtinTools.time.label'),
 			description: $i18n.t('settings.admin.models.builtinTools.time.description')
@@ -26,6 +30,10 @@
 		chats: {
 			label: $i18n.t('settings.admin.models.builtinTools.chats.label'),
 			description: $i18n.t('settings.admin.models.builtinTools.chats.description')
+		},
+		users: {
+			label: $i18n.t('settings.admin.models.builtinTools.users.label'),
+			description: $i18n.t('settings.admin.models.builtinTools.users.description')
 		},
 		notes: {
 			label: $i18n.t('settings.admin.models.builtinTools.notes.label'),
@@ -60,14 +68,34 @@
 			description: $i18n.t('settings.admin.models.builtinTools.imageGeneration.description'),
 			enabled: $config?.features?.enable_image_generation
 		},
+		video_generation: {
+			label: $i18n.t('settings.admin.models.builtinTools.videoGeneration.label'),
+			description: $i18n.t('settings.admin.models.builtinTools.videoGeneration.description'),
+			enabled: $config?.features?.enable_video_generation
+		},
 		code_interpreter: {
 			label: $i18n.t('settings.admin.models.builtinTools.codeInterpreter.label'),
 			description: $i18n.t('settings.admin.models.builtinTools.codeInterpreter.description'),
 			enabled: $config?.features?.enable_code_interpreter
 		},
+		todos: {
+			label: $i18n.t('settings.admin.models.builtinTools.todos.label'),
+			description: $i18n.t('settings.admin.models.builtinTools.todos.description')
+		},
 		tasks: {
 			label: $i18n.t('settings.admin.models.builtinTools.tasks.label'),
-			description: $i18n.t('settings.admin.models.builtinTools.tasks.description')
+			description: $i18n.t('settings.admin.models.builtinTools.tasks.description'),
+			enabled: $config?.features?.enable_tasks
+		},
+		canvas: {
+			label: $i18n.t('settings.admin.models.builtinTools.canvas.label'),
+			description: $i18n.t('settings.admin.models.builtinTools.canvas.description'),
+			enabled: $config?.features?.enable_canvas
+		},
+		artifacts: {
+			label: $i18n.t('settings.admin.models.builtinTools.artifacts.label'),
+			description: $i18n.t('settings.admin.models.builtinTools.artifacts.description'),
+			enabled: $config?.features?.enable_artifacts
 		},
 		automations: {
 			label: $i18n.t('settings.admin.models.builtinTools.automations.label'),
@@ -92,6 +120,10 @@
 			label: $i18n.t('settings.admin.models.builtinTools.tools.label'),
 			description: $i18n.t('settings.admin.models.builtinTools.tools.description'),
 			enabled: $config?.features?.enable_tools
+		},
+		models: {
+			label: $i18n.t('settings.admin.models.builtinTools.models.label'),
+			description: $i18n.t('settings.admin.models.builtinTools.models.description')
 		}
 	};
 
@@ -107,11 +139,13 @@
 	export let builtinTools: Record<string, boolean> = {};
 	export let capabilities: Record<string, boolean> = {};
 	export let disabled = false;
-	$: enabledTools = allTools.filter((key) => builtinTools[key] !== false);
+	$: enabledTools = allTools.filter((key) => builtinTools[key] ?? key !== 'visualizations');
 
 	const setBuiltinTool = (tool: keyof typeof toolLabels, checked: boolean) => {
 		builtinTools = { ...builtinTools };
-		if (checked) {
+		if (tool === 'visualizations') {
+			builtinTools[tool] = checked;
+		} else if (checked) {
 			delete builtinTools[tool];
 		} else {
 			builtinTools[tool] = false;
@@ -132,14 +166,14 @@
 		{$i18n.t('{{COUNT}} disabled')}
 		{$i18n.t('{{COUNT}} of {{TOTAL}} enabled')}
 		-->
-		<span slot="summary" class="flex min-w-0 items-center gap-1 text-gray-900 dark:text-gray-100">
+		<span slot="summary" class="flex min-w-0 items-center gap-1 text-base-900 dark:text-base-100">
 			<span class="min-w-0 truncate"
 				>{enabledTools
 					.slice(0, 3)
 					.map((key) => toolLabels[key].label)
 					.join(', ') || $i18n.t('None')}</span
 			>
-			{#if enabledTools.length > 3}<span class="shrink-0 text-gray-500"
+			{#if enabledTools.length > 3}<span class="shrink-0 text-base-500"
 					>+{enabledTools.length - 3}</span
 				>{/if}
 		</span>
@@ -153,7 +187,7 @@
 				<ModelSettingToggle
 					label={toolLabels[key].label}
 					description={toolLabels[key].description}
-					checked={builtinTools[key] !== false}
+					checked={builtinTools[key] ?? key !== 'visualizations'}
 					{disabled}
 					on:change={(e) => setBuiltinTool(key, e.detail)}
 				/>

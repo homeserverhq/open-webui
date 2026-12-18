@@ -12,6 +12,8 @@
 	import AdminSettingField from './AdminSettingField.svelte';
 	import AdminSettingRow from './AdminSettingRow.svelte';
 	import AdminSettingSection from './AdminSettingSection.svelte';
+	import AdminSettingSaveButton from './AdminSettingSaveButton.svelte';
+	import { getChangedKeys } from '$lib/utils';
 
 	const i18n: any = getContext('i18n');
 
@@ -60,10 +62,132 @@
 	];
 
 	let webConfig: any = null;
+
+	let savedConfig: Record<string, any> | null = null;
+
+	export let dirty = false;
+	$: dirty = getChangedKeys(savedConfig, webConfig).length > 0;
+	$: settingLabels = {
+		ENABLE_WEB_SEARCH: $i18n.t('settings.admin.web.webSearch.label'),
+		ENABLE_WEB_SEARCH_CONFIRMATION: $i18n.t('settings.admin.web.webSearchConfirmation.label'),
+		WEB_SEARCH_CONFIRMATION_CONTENT: $i18n.t(
+			'settings.admin.web.webSearchConfirmationContent.label'
+		),
+		WEB_SEARCH_ENGINE: $i18n.t('settings.admin.web.webSearchEngine.label'),
+		OLLAMA_CLOUD_WEB_SEARCH_API_KEY: $i18n.t('settings.admin.web.ollamaCloudApiKey.label'),
+		PERPLEXITY_SEARCH_API_URL: $i18n.t('settings.admin.web.perplexitySearchApiUrl.label'),
+		PERPLEXITY_API_KEY: $i18n.t('settings.admin.web.perplexityApiKey.label'),
+		SEARXNG_QUERY_URL: $i18n.t('settings.admin.web.searxngQueryUrl.label'),
+		SEARXNG_LANGUAGE: $i18n.t('settings.admin.web.searxngSearchLanguageAllEnEsDeFrEtc.label'),
+		YACY_QUERY_URL: $i18n.t('settings.admin.web.yacyInstanceUrl.label'),
+		YACY_USERNAME: $i18n.t('settings.admin.web.yacyUsername.label'),
+		YACY_PASSWORD: $i18n.t('settings.admin.web.yacyPassword.label'),
+		GOOGLE_PSE_API_KEY: $i18n.t('settings.admin.web.googlePseApiKey.label'),
+		GOOGLE_PSE_ENGINE_ID: $i18n.t('settings.admin.web.googlePseEngineId.label'),
+		BRAVE_SEARCH_API_KEY: $i18n.t('settings.admin.web.braveSearchApiKey.label'),
+		BRAVE_SEARCH_CONTEXT_TOKENS: $i18n.t('settings.admin.web.contextTokens.label'),
+		KAGI_SEARCH_API_KEY: $i18n.t('settings.admin.web.kagiSearchApiKey.label'),
+		MOJEEK_SEARCH_API_KEY: $i18n.t('settings.admin.web.mojeekSearchApiKey.label'),
+		BOCHA_SEARCH_API_KEY: $i18n.t('settings.admin.web.bochaSearchApiKey.label'),
+		SERPSTACK_API_KEY: $i18n.t('settings.admin.web.serpstackApiKey.label'),
+		SERPER_API_KEY: $i18n.t('settings.admin.web.serperApiKey.label'),
+		SERPHOUSE_API_KEY: $i18n.t('settings.admin.web.serphouseApiKey.label'),
+		SERPHOUSE_DOMAIN: $i18n.t('settings.admin.web.serphouseDomain.label'),
+		SERPLY_API_KEY: $i18n.t('settings.admin.web.serplyApiKey.label'),
+		TAVILY_API_KEY: $i18n.t('settings.admin.web.tavilyApiKey.label'),
+		TAVILY_SEARCH_DEPTH: $i18n.t('settings.admin.web.tavilySearchDepth.label'),
+		STAAN_API_KEY: $i18n.t('Staan API Key'),
+		STAAN_MARKET: $i18n.t('Market'),
+		STAAN_MAX_SNIPPETS: $i18n.t('Max Snippets'),
+		SEARCHAPI_API_KEY: $i18n.t('settings.admin.web.searchapiApiKey.label'),
+		SEARCHAPI_ENGINE: $i18n.t('settings.admin.web.searchapiEngine.label'),
+		SERPAPI_API_KEY: $i18n.t('settings.admin.web.serpapiApiKey.label'),
+		SERPAPI_ENGINE: $i18n.t('settings.admin.web.serpapiEngine.label'),
+		JINA_API_BASE_URL: $i18n.t('settings.admin.web.jinaApiBaseUrl.label'),
+		JINA_API_KEY: $i18n.t('settings.admin.web.jinaApiKey.label'),
+		BING_SEARCH_V7_ENDPOINT: $i18n.t('settings.admin.web.bingSearchV7Endpoint.label'),
+		BING_SEARCH_V7_SUBSCRIPTION_KEY: $i18n.t(
+			'settings.admin.web.bingSearchV7SubscriptionKey.label'
+		),
+		EXA_API_KEY: $i18n.t('settings.admin.web.exaApiKey.label'),
+		EXA_MAX_CONTENT_LENGTH: $i18n.t('settings.admin.web.maxContentLength.label'),
+		PERPLEXITY_MODEL: $i18n.t('settings.admin.web.perplexityModel.label'),
+		PERPLEXITY_SEARCH_CONTEXT_USAGE: $i18n.t(
+			'settings.admin.web.perplexitySearchContextUsage.label'
+		),
+		MICROSOFT_WEB_IQ_API_BASE_URL: $i18n.t('settings.admin.web.microsoftWebIqApiBaseUrl.label'),
+		MICROSOFT_WEB_IQ_API_KEY: $i18n.t('settings.admin.web.microsoftWebIqApiKey.label'),
+		MICROSOFT_WEB_IQ_LANGUAGE: $i18n.t('settings.admin.web.language.label'),
+		SOUGOU_API_SID: $i18n.t('settings.admin.web.sougouSearchApiSid.label'),
+		SOUGOU_API_SK: $i18n.t('settings.admin.web.sougouSearchApiSk.label'),
+		FIRECRAWL_API_BASE_URL: $i18n.t('settings.admin.web.firecrawlApiBaseUrl.label'),
+		FIRECRAWL_API_KEY: $i18n.t('settings.admin.web.firecrawlApiKey.label'),
+		FIRECRAWL_TIMEOUT: $i18n.t('settings.admin.web.firecrawlTimeoutS.label'),
+		EXTERNAL_WEB_SEARCH_URL: $i18n.t('settings.admin.web.externalWebSearchUrl.label'),
+		EXTERNAL_WEB_SEARCH_API_KEY: $i18n.t('settings.admin.web.externalWebSearchApiKey.label'),
+		YANDEX_WEB_SEARCH_URL: $i18n.t('settings.admin.web.yandexWebSearchUrl.label'),
+		YANDEX_WEB_SEARCH_API_KEY: $i18n.t('settings.admin.web.yandexWebSearchApiKey.label'),
+		YANDEX_WEB_SEARCH_CONFIG: $i18n.t('settings.admin.web.yandexWebSearchConfig.label'),
+		YOUCOM_API_KEY: $i18n.t('settings.admin.web.youComApiKey.label'),
+		LINKUP_API_KEY: $i18n.t('settings.admin.web.linkupApiKey.label'),
+		LINKUP_SEARCH_PARAMS: $i18n.t('settings.admin.web.parameters.label'),
+		OPENSERP_BASE_URL: $i18n.t('settings.admin.web.openserpUrl.label'),
+		DDGS_BACKEND: $i18n.t('settings.admin.web.ddgsBackend.label'),
+		WEB_SEARCH_RESULT_COUNT: $i18n.t('settings.admin.web.searchResultCount.label'),
+		WEB_SEARCH_CONCURRENT_REQUESTS: $i18n.t('settings.admin.web.concurrentRequests.label'),
+		WEB_FETCH_MAX_CONTENT_LENGTH: $i18n.t('settings.admin.web.fetchUrlContentLengthLimit.label'),
+		WEB_SEARCH_DOMAIN_FILTER_LIST: $i18n.t('settings.admin.web.domainFilterList.label'),
+		BYPASS_WEB_SEARCH_EMBEDDING_AND_RETRIEVAL: $i18n.t(
+			'settings.admin.web.bypassEmbeddingAndRetrieval.label'
+		),
+		BYPASS_WEB_SEARCH_WEB_LOADER: $i18n.t('settings.admin.web.bypassWebLoader.label'),
+		WEB_SEARCH_TRUST_ENV: $i18n.t('settings.admin.web.trustProxyEnvironment.label'),
+		WEB_LOADER_ENGINE: $i18n.t('settings.admin.web.webLoaderEngine.label'),
+		WEB_LOADER_TIMEOUT: $i18n.t('settings.admin.web.timeout.label'),
+		ENABLE_WEB_LOADER_SSL_VERIFICATION: $i18n.t('settings.admin.web.verifySslCertificate.label'),
+		PLAYWRIGHT_WS_URL: $i18n.t('settings.admin.web.playwrightWebsocketUrl.label'),
+		PLAYWRIGHT_TIMEOUT: $i18n.t('settings.admin.web.playwrightTimeoutMs.label'),
+		TAVILY_EXTRACT_DEPTH: $i18n.t('settings.admin.web.tavilyExtractDepth.label'),
+		EXTERNAL_WEB_LOADER_URL: $i18n.t('settings.admin.web.externalWebLoaderUrl.label'),
+		EXTERNAL_WEB_LOADER_API_KEY: $i18n.t('settings.admin.web.externalWebLoaderApiKey.label'),
+		WEB_LOADER_CONCURRENT_REQUESTS: $i18n.t('settings.admin.web.concurrentRequests.label'),
+		YOUTUBE_LOADER_LANGUAGE: $i18n.t('settings.admin.web.youtubeLanguage.label'),
+		YOUTUBE_LOADER_PROXY_URL: $i18n.t('settings.admin.web.youtubeProxyUrl.label')
+	};
+	const sensitiveKeys = [
+		'OLLAMA_CLOUD_WEB_SEARCH_API_KEY',
+		'PERPLEXITY_API_KEY',
+		'YACY_PASSWORD',
+		'GOOGLE_PSE_API_KEY',
+		'BRAVE_SEARCH_API_KEY',
+		'KAGI_SEARCH_API_KEY',
+		'MOJEEK_SEARCH_API_KEY',
+		'BOCHA_SEARCH_API_KEY',
+		'SERPSTACK_API_KEY',
+		'SERPER_API_KEY',
+		'SERPHOUSE_API_KEY',
+		'SERPLY_API_KEY',
+		'TAVILY_API_KEY',
+		'STAAN_API_KEY',
+		'SEARCHAPI_API_KEY',
+		'SERPAPI_API_KEY',
+		'JINA_API_KEY',
+		'BING_SEARCH_V7_SUBSCRIPTION_KEY',
+		'EXA_API_KEY',
+		'MICROSOFT_WEB_IQ_API_KEY',
+		'SOUGOU_API_SID',
+		'SOUGOU_API_SK',
+		'FIRECRAWL_API_KEY',
+		'EXTERNAL_WEB_SEARCH_API_KEY',
+		'YANDEX_WEB_SEARCH_API_KEY',
+		'YOUCOM_API_KEY',
+		'LINKUP_API_KEY',
+		'EXTERNAL_WEB_LOADER_API_KEY'
+	];
 	const inputClass =
-		'w-full rounded-lg border border-gray-100/50 bg-gray-50/40 px-2 py-1.5 text-xs text-gray-700 outline-hidden transition-colors placeholder:text-gray-300 focus:border-blue-400 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-300 dark:placeholder:text-gray-700 dark:focus:border-blue-500';
+		'w-full rounded-lg border border-base-100/50 bg-base-50/40 px-2 py-1.5 text-xs text-base-700 outline-hidden transition-colors placeholder:text-base-300 focus:border-blue-400 dark:border-base-0/[0.04] dark:bg-base-0/[0.03] dark:text-base-300 dark:placeholder:text-base-700 dark:focus:border-blue-500';
 	const textareaClass =
-		'w-full rounded-lg border border-gray-100/50 bg-gray-50/40 px-2 py-1.5 text-xs text-gray-700 outline-hidden transition-colors placeholder:text-gray-300 focus:border-blue-400 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-300 dark:placeholder:text-gray-700 dark:focus:border-blue-500';
+		'w-full rounded-lg border border-base-100/50 bg-base-50/40 px-2 py-1.5 text-xs text-base-700 outline-hidden transition-colors placeholder:text-base-300 focus:border-blue-400 dark:border-base-0/[0.04] dark:bg-base-0/[0.03] dark:text-base-300 dark:placeholder:text-base-700 dark:focus:border-blue-500';
 
 	const submitHandler = async () => {
 		// Convert domain filter string to array before sending
@@ -98,27 +222,44 @@
 			webConfig.PLAYWRIGHT_TIMEOUT = webConfig.PLAYWRIGHT_TIMEOUT.toString();
 		}
 
-		// Convert Linkup params JSON string to object before sending
-		const linkupParams =
-			typeof webConfig.LINKUP_SEARCH_PARAMS === 'string' &&
-			webConfig.LINKUP_SEARCH_PARAMS.trim() !== ''
-				? JSON.parse(webConfig.LINKUP_SEARCH_PARAMS)
-				: (webConfig.LINKUP_SEARCH_PARAMS ?? {});
+		let res = null;
+		try {
+			// Convert Linkup params JSON string to object before sending
+			const linkupParams =
+				typeof webConfig.LINKUP_SEARCH_PARAMS === 'string' &&
+				webConfig.LINKUP_SEARCH_PARAMS.trim() !== ''
+					? JSON.parse(webConfig.LINKUP_SEARCH_PARAMS)
+					: (webConfig.LINKUP_SEARCH_PARAMS ?? {});
 
-		const res = await updateRAGConfig(localStorage.token, {
-			web: {
-				...webConfig,
-				EXA_MAX_CONTENT_LENGTH: webConfig.EXA_MAX_CONTENT_LENGTH ?? null,
-				LINKUP_SEARCH_PARAMS: linkupParams
+			res = await updateRAGConfig(localStorage.token, {
+				web: {
+					...webConfig,
+					EXA_MAX_CONTENT_LENGTH: webConfig.EXA_MAX_CONTENT_LENGTH ?? null,
+					LINKUP_SEARCH_PARAMS: linkupParams
+				}
+			});
+			if (!res) throw new Error($i18n.t('Failed to update settings'));
+		} catch (error) {
+			toast.error(
+				error instanceof Error
+					? error.message
+					: Array.isArray(error)
+						? error.map((entry) => entry.msg).join('\n')
+						: String(error)
+			);
+		} finally {
+			// Convert arrays back to strings for display
+			if (Array.isArray(webConfig.WEB_SEARCH_DOMAIN_FILTER_LIST)) {
+				webConfig.WEB_SEARCH_DOMAIN_FILTER_LIST = webConfig.WEB_SEARCH_DOMAIN_FILTER_LIST.join(',');
 			}
-		});
-
-		// Convert arrays back to strings for display
-		if (Array.isArray(webConfig.WEB_SEARCH_DOMAIN_FILTER_LIST)) {
-			webConfig.WEB_SEARCH_DOMAIN_FILTER_LIST = webConfig.WEB_SEARCH_DOMAIN_FILTER_LIST.join(',');
+			if (Array.isArray(webConfig.YOUTUBE_LOADER_LANGUAGE)) {
+				webConfig.YOUTUBE_LOADER_LANGUAGE = webConfig.YOUTUBE_LOADER_LANGUAGE.join(',');
+			}
 		}
-		if (Array.isArray(webConfig.YOUTUBE_LOADER_LANGUAGE)) {
-			webConfig.YOUTUBE_LOADER_LANGUAGE = webConfig.YOUTUBE_LOADER_LANGUAGE.join(',');
+
+		if (res) {
+			savedConfig = structuredClone(webConfig);
+			saveHandler();
 		}
 	};
 
@@ -160,22 +301,19 @@
 				typeof webConfig.LINKUP_SEARCH_PARAMS === 'object'
 					? JSON.stringify(webConfig.LINKUP_SEARCH_PARAMS ?? {}, null, 2)
 					: (webConfig.LINKUP_SEARCH_PARAMS ?? '');
+
+			savedConfig = structuredClone(webConfig);
 		}
 	});
 </script>
 
 <form
 	class="flex h-full flex-col justify-between text-sm"
-	on:submit|preventDefault={async () => {
-		await submitHandler();
-		saveHandler();
+	on:submit|preventDefault={() => {
+		submitHandler();
 	}}
 >
-	<h2 class="text-sm font-medium text-gray-900 dark:text-white mb-4">
-		{$i18n.t('settings.admin.web.title')}
-	</h2>
-
-	<div class="flex-1 min-h-0 overflow-y-auto scrollbar-hover pr-1.5">
+	<div class="flex-1 min-h-0 overflow-y-auto scrollbar-hover pe-1.5">
 		{#if webConfig}
 			<AdminSettingSection first title={$i18n.t('settings.admin.web.sections.search.title')}>
 				<AdminSettingRow
@@ -209,6 +347,7 @@
 									'Your query will be sent to the configured web search provider.'
 								)}
 								bind:value={webConfig.WEB_SEARCH_CONFIRMATION_CONTENT}
+								maxSize={200}
 							/>
 						</AdminSettingField>
 					{/if}
@@ -242,7 +381,7 @@
 					{#if webConfig.WEB_SEARCH_ENGINE === 'ollama_cloud'}
 						<div class="mb-2.5 flex w-full flex-col">
 							<div>
-								<div class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1">
+								<div class=" self-center text-xs text-base-800 dark:text-base-200 mb-1">
 									{$i18n.t('settings.admin.web.ollamaCloudApiKey.label')}
 								</div>
 
@@ -258,11 +397,11 @@
 							</div>
 						</div>
 					{:else if webConfig.WEB_SEARCH_ENGINE === 'perplexity_search'}
-						<div class="mb-2.5 flex w-full flex-col">
+						<div class="flex w-full flex-col">
 							<div>
 								<label
 									for="perplexity-search-api-url"
-									class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1 block"
+									class=" self-center text-xs text-base-800 dark:text-base-200 mb-1 block"
 								>
 									{$i18n.t('settings.admin.web.perplexitySearchApiUrl.label')}
 								</label>
@@ -271,7 +410,7 @@
 									<div class="flex-1">
 										<input
 											id="perplexity-search-api-url"
-											class="w-full rounded-lg border border-gray-100/50 bg-gray-50/40 px-2 py-1.5 text-xs text-gray-700 outline-hidden transition-colors focus:border-blue-400 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-300 dark:focus:border-blue-500"
+											class="w-full rounded-lg border border-base-100/50 bg-base-50/40 px-2 py-1.5 text-xs text-base-700 outline-hidden transition-colors focus:border-blue-400 dark:border-base-0/[0.04] dark:bg-base-0/[0.03] dark:text-base-300 dark:focus:border-blue-500"
 											type="text"
 											placeholder={$i18n.t('Enter Perplexity Search API URL')}
 											bind:value={webConfig.PERPLEXITY_SEARCH_API_URL}
@@ -284,7 +423,7 @@
 
 						<div class="mb-2.5 flex w-full flex-col">
 							<div>
-								<div class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1">
+								<div class=" self-center text-xs text-base-800 dark:text-base-200 mb-1">
 									{$i18n.t('settings.admin.web.perplexityApiKey.label')}
 								</div>
 
@@ -304,7 +443,7 @@
 							<div>
 								<label
 									for="searxng-query-url"
-									class=" self-left text-xs text-gray-600 dark:text-gray-400 mb-1 block"
+									class=" self-left text-xs text-base-800 dark:text-base-200 mb-1 block"
 								>
 									{$i18n.t('settings.admin.web.searxngQueryUrl.label')}
 								</label>
@@ -313,7 +452,7 @@
 									<div class="flex-1">
 										<input
 											id="searxng-query-url"
-											class="w-full rounded-lg border border-gray-100/50 bg-gray-50/40 px-2 py-1.5 text-xs text-gray-700 outline-hidden transition-colors focus:border-blue-400 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-300 dark:focus:border-blue-500"
+											class="w-full rounded-lg border border-base-100/50 bg-base-50/40 px-2 py-1.5 text-xs text-base-700 outline-hidden transition-colors focus:border-blue-400 dark:border-base-0/[0.04] dark:bg-base-0/[0.03] dark:text-base-300 dark:focus:border-blue-500"
 											type="text"
 											placeholder={$i18n.t('Enter Searxng Query URL')}
 											bind:value={webConfig.SEARXNG_QUERY_URL}
@@ -323,10 +462,10 @@
 									</div>
 								</div>
 							</div>
-							<div class="mb-2.5 flex w-full flex-col">
+							<div class="mt-2 flex w-full flex-col">
 								<label
 									for="searxng-language"
-									class=" self-left text-xs text-gray-600 dark:text-gray-400 mb-1 block"
+									class=" self-left text-xs text-base-800 dark:text-base-200 mb-1 block"
 								>
 									{$i18n.t('settings.admin.web.searxngSearchLanguageAllEnEsDeFrEtc.label')}
 								</label>
@@ -335,7 +474,7 @@
 									<div class="flex-1">
 										<input
 											id="searxng-language"
-											class="w-full rounded-lg border border-gray-100/50 bg-gray-50/40 px-2 py-1.5 text-xs text-gray-700 outline-hidden transition-colors focus:border-blue-400 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-300 dark:focus:border-blue-500"
+											class="w-full rounded-lg border border-base-100/50 bg-base-50/40 px-2 py-1.5 text-xs text-base-700 outline-hidden transition-colors focus:border-blue-400 dark:border-base-0/[0.04] dark:bg-base-0/[0.03] dark:text-base-300 dark:focus:border-blue-500"
 											type="text"
 											placeholder={$i18n.t('Enter Searxng search language')}
 											bind:value={webConfig.SEARXNG_LANGUAGE}
@@ -347,11 +486,11 @@
 							</div>
 						</div>
 					{:else if webConfig.WEB_SEARCH_ENGINE === 'yacy'}
-						<div class="mb-2.5 flex w-full flex-col">
+						<div class="flex w-full flex-col">
 							<div>
 								<label
 									for="yacy-query-url"
-									class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1 block"
+									class=" self-center text-xs text-base-800 dark:text-base-200 mb-1 block"
 								>
 									{$i18n.t('settings.admin.web.yacyInstanceUrl.label')}
 								</label>
@@ -360,7 +499,7 @@
 									<div class="flex-1">
 										<input
 											id="yacy-query-url"
-											class="w-full rounded-lg border border-gray-100/50 bg-gray-50/40 px-2 py-1.5 text-xs text-gray-700 outline-hidden transition-colors focus:border-blue-400 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-300 dark:focus:border-blue-500"
+											class="w-full rounded-lg border border-base-100/50 bg-base-50/40 px-2 py-1.5 text-xs text-base-700 outline-hidden transition-colors focus:border-blue-400 dark:border-base-0/[0.04] dark:bg-base-0/[0.03] dark:text-base-300 dark:focus:border-blue-500"
 											type="text"
 											placeholder={$i18n.t('Enter Yacy URL (e.g. http://yacy.example.com:8090)')}
 											bind:value={webConfig.YACY_QUERY_URL}
@@ -375,14 +514,14 @@
 								<div class="w-full">
 									<label
 										for="yacy-username"
-										class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1 block"
+										class=" self-center text-xs text-base-800 dark:text-base-200 mb-1 block"
 									>
 										{$i18n.t('settings.admin.web.yacyUsername.label')}
 									</label>
 
 									<input
 										id="yacy-username"
-										class="w-full rounded-lg border border-gray-100/50 bg-gray-50/40 px-2 py-1.5 text-xs text-gray-700 outline-hidden transition-colors focus:border-blue-400 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-300 dark:focus:border-blue-500"
+										class="w-full rounded-lg border border-base-100/50 bg-base-50/40 px-2 py-1.5 text-xs text-base-700 outline-hidden transition-colors focus:border-blue-400 dark:border-base-0/[0.04] dark:bg-base-0/[0.03] dark:text-base-300 dark:focus:border-blue-500"
 										placeholder={$i18n.t('Enter Yacy Username')}
 										bind:value={webConfig.YACY_USERNAME}
 										required
@@ -390,7 +529,7 @@
 								</div>
 
 								<div class="w-full">
-									<div class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1">
+									<div class=" self-center text-xs text-base-800 dark:text-base-200 mb-1">
 										{$i18n.t('settings.admin.web.yacyPassword.label')}
 									</div>
 
@@ -405,7 +544,7 @@
 					{:else if webConfig.WEB_SEARCH_ENGINE === 'google_pse'}
 						<div class="mb-2.5 flex w-full flex-col">
 							<div>
-								<div class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1">
+								<div class=" self-center text-xs text-base-800 dark:text-base-200 mb-1">
 									{$i18n.t('settings.admin.web.googlePseApiKey.label')}
 								</div>
 
@@ -415,10 +554,10 @@
 									bind:value={webConfig.GOOGLE_PSE_API_KEY}
 								/>
 							</div>
-							<div class="mt-1.5">
+							<div class="mt-2">
 								<label
 									for="google-pse-engine-id"
-									class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1 block"
+									class=" self-center text-xs text-base-800 dark:text-base-200 mb-1 block"
 								>
 									{$i18n.t('settings.admin.web.googlePseEngineId.label')}
 								</label>
@@ -427,7 +566,7 @@
 									<div class="flex-1">
 										<input
 											id="google-pse-engine-id"
-											class="w-full rounded-lg border border-gray-100/50 bg-gray-50/40 px-2 py-1.5 text-xs text-gray-700 outline-hidden transition-colors focus:border-blue-400 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-300 dark:focus:border-blue-500"
+											class="w-full rounded-lg border border-base-100/50 bg-base-50/40 px-2 py-1.5 text-xs text-base-700 outline-hidden transition-colors focus:border-blue-400 dark:border-base-0/[0.04] dark:bg-base-0/[0.03] dark:text-base-300 dark:focus:border-blue-500"
 											type="text"
 											placeholder={$i18n.t('Enter Google PSE Engine Id')}
 											bind:value={webConfig.GOOGLE_PSE_ENGINE_ID}
@@ -440,7 +579,7 @@
 					{:else if webConfig.WEB_SEARCH_ENGINE === 'brave'}
 						<div class="mb-2.5 flex w-full flex-col">
 							<div>
-								<div class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1">
+								<div class=" self-center text-xs text-base-800 dark:text-base-200 mb-1">
 									{$i18n.t('settings.admin.web.braveSearchApiKey.label')}
 								</div>
 
@@ -454,7 +593,7 @@
 					{:else if webConfig.WEB_SEARCH_ENGINE === 'brave_llm_context'}
 						<div class="mb-2.5 flex w-full flex-col">
 							<div>
-								<div class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1">
+								<div class=" self-center text-xs text-base-800 dark:text-base-200 mb-1">
 									{$i18n.t('settings.admin.web.braveSearchApiKey.label')}
 								</div>
 
@@ -464,10 +603,10 @@
 									bind:value={webConfig.BRAVE_SEARCH_API_KEY}
 								/>
 							</div>
-							<div class="mt-1.5">
+							<div class="mt-2">
 								<label
 									for="brave-context-tokens"
-									class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1 block"
+									class=" self-center text-xs text-base-800 dark:text-base-200 mb-1 block"
 								>
 									{$i18n.t('settings.admin.web.contextTokens.label')}
 								</label>
@@ -476,7 +615,7 @@
 									<div class="flex-1">
 										<input
 											id="brave-context-tokens"
-											class="w-full rounded-lg border border-gray-100/50 bg-gray-50/40 px-2 py-1.5 text-xs text-gray-700 outline-hidden transition-colors focus:border-blue-400 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-300 dark:focus:border-blue-500"
+											class="w-full rounded-lg border border-base-100/50 bg-base-50/40 px-2 py-1.5 text-xs text-base-700 outline-hidden transition-colors focus:border-blue-400 dark:border-base-0/[0.04] dark:bg-base-0/[0.03] dark:text-base-300 dark:focus:border-blue-500"
 											type="number"
 											min="1024"
 											max="32768"
@@ -492,7 +631,7 @@
 					{:else if webConfig.WEB_SEARCH_ENGINE === 'kagi'}
 						<div class="mb-2.5 flex w-full flex-col">
 							<div>
-								<div class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1">
+								<div class=" self-center text-xs text-base-800 dark:text-base-200 mb-1">
 									{$i18n.t('settings.admin.web.kagiSearchApiKey.label')}
 								</div>
 
@@ -506,7 +645,7 @@
 					{:else if webConfig.WEB_SEARCH_ENGINE === 'mojeek'}
 						<div class="mb-2.5 flex w-full flex-col">
 							<div>
-								<div class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1">
+								<div class=" self-center text-xs text-base-800 dark:text-base-200 mb-1">
 									{$i18n.t('settings.admin.web.mojeekSearchApiKey.label')}
 								</div>
 
@@ -520,7 +659,7 @@
 					{:else if webConfig.WEB_SEARCH_ENGINE === 'bocha'}
 						<div class="mb-2.5 flex w-full flex-col">
 							<div>
-								<div class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1">
+								<div class=" self-center text-xs text-base-800 dark:text-base-200 mb-1">
 									{$i18n.t('settings.admin.web.bochaSearchApiKey.label')}
 								</div>
 
@@ -534,7 +673,7 @@
 					{:else if webConfig.WEB_SEARCH_ENGINE === 'serpstack'}
 						<div class="mb-2.5 flex w-full flex-col">
 							<div>
-								<div class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1">
+								<div class=" self-center text-xs text-base-800 dark:text-base-200 mb-1">
 									{$i18n.t('settings.admin.web.serpstackApiKey.label')}
 								</div>
 
@@ -548,7 +687,7 @@
 					{:else if webConfig.WEB_SEARCH_ENGINE === 'serper'}
 						<div class="mb-2.5 flex w-full flex-col">
 							<div>
-								<div class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1">
+								<div class=" self-center text-xs text-base-800 dark:text-base-200 mb-1">
 									{$i18n.t('settings.admin.web.serperApiKey.label')}
 								</div>
 
@@ -562,7 +701,7 @@
 					{:else if webConfig.WEB_SEARCH_ENGINE === 'serphouse'}
 						<div class="mb-2.5 flex w-full flex-col">
 							<div>
-								<div class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1">
+								<div class=" self-center text-xs text-base-800 dark:text-base-200 mb-1">
 									{$i18n.t('settings.admin.web.serphouseApiKey.label')}
 								</div>
 
@@ -572,10 +711,10 @@
 									bind:value={webConfig.SERPHOUSE_API_KEY}
 								/>
 							</div>
-							<div class="mt-1.5">
+							<div class="mt-2">
 								<label
 									for="serphouse-domain"
-									class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1 block"
+									class=" self-center text-xs text-base-800 dark:text-base-200 mb-1 block"
 								>
 									{$i18n.t('settings.admin.web.serphouseDomain.label')}
 								</label>
@@ -584,7 +723,7 @@
 									<div class="flex-1">
 										<input
 											id="serphouse-domain"
-											class="w-full rounded-lg border border-gray-100/50 bg-gray-50/40 px-2 py-1.5 text-xs text-gray-700 outline-hidden transition-colors focus:border-blue-400 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-300 dark:focus:border-blue-500"
+											class="w-full rounded-lg border border-base-100/50 bg-base-50/40 px-2 py-1.5 text-xs text-base-700 outline-hidden transition-colors focus:border-blue-400 dark:border-base-0/[0.04] dark:bg-base-0/[0.03] dark:text-base-300 dark:focus:border-blue-500"
 											type="text"
 											placeholder="google.com"
 											bind:value={webConfig.SERPHOUSE_DOMAIN}
@@ -597,7 +736,7 @@
 					{:else if webConfig.WEB_SEARCH_ENGINE === 'serply'}
 						<div class="mb-2.5 flex w-full flex-col">
 							<div>
-								<div class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1">
+								<div class=" self-center text-xs text-base-800 dark:text-base-200 mb-1">
 									{$i18n.t('settings.admin.web.serplyApiKey.label')}
 								</div>
 
@@ -609,9 +748,9 @@
 							</div>
 						</div>
 					{:else if webConfig.WEB_SEARCH_ENGINE === 'tavily'}
-						<div class="mb-2.5 flex w-full flex-col">
+						<div class="flex w-full flex-col">
 							<div>
-								<div class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1">
+								<div class=" self-center text-xs text-base-800 dark:text-base-200 mb-1">
 									{$i18n.t('settings.admin.web.tavilyApiKey.label')}
 								</div>
 
@@ -627,7 +766,7 @@
 							<div>
 								<label
 									for="tavily-search-depth"
-									class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1 block"
+									class=" self-center text-xs text-base-800 dark:text-base-200 mb-1 block"
 								>
 									{$i18n.t('settings.admin.web.tavilySearchDepth.label')}
 								</label>
@@ -646,7 +785,7 @@
 					{:else if webConfig.WEB_SEARCH_ENGINE === 'staan'}
 						<div class="mb-2.5 flex w-full flex-col">
 							<div>
-								<div class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1">
+								<div class=" self-center text-xs text-base-800 dark:text-base-200 mb-1">
 									{$i18n.t('Staan API Key')}
 								</div>
 
@@ -657,7 +796,7 @@
 								/>
 							</div>
 							<AdminSettingField
-								className="mt-1.5"
+								className="mt-2"
 								label={$i18n.t('Market')}
 								forId="staan-market"
 								description={$i18n.t('Region and language of the search results, e.g. en-us.')}
@@ -670,12 +809,12 @@
 								/>
 							</AdminSettingField>
 							<AdminSettingField
-								className="mt-1.5"
+								className="mt-2"
 								label={$i18n.t('Max Snippets')}
-								forId="staan-max-snippets"
 								description={$i18n.t(
 									'Maximum extra snippets returned per result. Set to 0 to disable them.'
 								)}
+								forId="staan-max-snippets"
 							>
 								<input
 									id="staan-max-snippets"
@@ -690,7 +829,7 @@
 					{:else if webConfig.WEB_SEARCH_ENGINE === 'searchapi'}
 						<div class="mb-2.5 flex w-full flex-col">
 							<div>
-								<div class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1">
+								<div class=" self-center text-xs text-base-800 dark:text-base-200 mb-1">
 									{$i18n.t('settings.admin.web.searchapiApiKey.label')}
 								</div>
 
@@ -700,10 +839,10 @@
 									bind:value={webConfig.SEARCHAPI_API_KEY}
 								/>
 							</div>
-							<div class="mt-1.5">
+							<div class="mt-2">
 								<label
 									for="searchapi-engine"
-									class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1 block"
+									class=" self-center text-xs text-base-800 dark:text-base-200 mb-1 block"
 								>
 									{$i18n.t('settings.admin.web.searchapiEngine.label')}
 								</label>
@@ -712,7 +851,7 @@
 									<div class="flex-1">
 										<input
 											id="searchapi-engine"
-											class="w-full rounded-lg border border-gray-100/50 bg-gray-50/40 px-2 py-1.5 text-xs text-gray-700 outline-hidden transition-colors focus:border-blue-400 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-300 dark:focus:border-blue-500"
+											class="w-full rounded-lg border border-base-100/50 bg-base-50/40 px-2 py-1.5 text-xs text-base-700 outline-hidden transition-colors focus:border-blue-400 dark:border-base-0/[0.04] dark:bg-base-0/[0.03] dark:text-base-300 dark:focus:border-blue-500"
 											type="text"
 											placeholder={$i18n.t('Enter SearchApi Engine')}
 											bind:value={webConfig.SEARCHAPI_ENGINE}
@@ -725,7 +864,7 @@
 					{:else if webConfig.WEB_SEARCH_ENGINE === 'serpapi'}
 						<div class="mb-2.5 flex w-full flex-col">
 							<div>
-								<div class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1">
+								<div class=" self-center text-xs text-base-800 dark:text-base-200 mb-1">
 									{$i18n.t('settings.admin.web.serpapiApiKey.label')}
 								</div>
 
@@ -735,10 +874,10 @@
 									bind:value={webConfig.SERPAPI_API_KEY}
 								/>
 							</div>
-							<div class="mt-1.5">
+							<div class="mt-2">
 								<label
 									for="serpapi-engine"
-									class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1 block"
+									class=" self-center text-xs text-base-800 dark:text-base-200 mb-1 block"
 								>
 									{$i18n.t('settings.admin.web.serpapiEngine.label')}
 								</label>
@@ -747,7 +886,7 @@
 									<div class="flex-1">
 										<input
 											id="serpapi-engine"
-											class="w-full rounded-lg border border-gray-100/50 bg-gray-50/40 px-2 py-1.5 text-xs text-gray-700 outline-hidden transition-colors focus:border-blue-400 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-300 dark:focus:border-blue-500"
+											class="w-full rounded-lg border border-base-100/50 bg-base-50/40 px-2 py-1.5 text-xs text-base-700 outline-hidden transition-colors focus:border-blue-400 dark:border-base-0/[0.04] dark:bg-base-0/[0.03] dark:text-base-300 dark:focus:border-blue-500"
 											type="text"
 											placeholder={$i18n.t('Enter SerpApi Engine')}
 											bind:value={webConfig.SERPAPI_ENGINE}
@@ -762,7 +901,7 @@
 							<div>
 								<label
 									for="jina-api-base-url"
-									class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1 block"
+									class=" self-center text-xs text-base-800 dark:text-base-200 mb-1 block"
 								>
 									{$i18n.t('settings.admin.web.jinaApiBaseUrl.label')}
 								</label>
@@ -771,7 +910,7 @@
 									<div class="flex-1">
 										<input
 											id="jina-api-base-url"
-											class="w-full rounded-lg border border-gray-100/50 bg-gray-50/40 px-2 py-1.5 text-xs text-gray-700 outline-hidden transition-colors focus:border-blue-400 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-300 dark:focus:border-blue-500"
+											class="w-full rounded-lg border border-base-100/50 bg-base-50/40 px-2 py-1.5 text-xs text-base-700 outline-hidden transition-colors focus:border-blue-400 dark:border-base-0/[0.04] dark:bg-base-0/[0.03] dark:text-base-300 dark:focus:border-blue-500"
 											type="text"
 											placeholder={$i18n.t('Enter Jina API Base URL')}
 											bind:value={webConfig.JINA_API_BASE_URL}
@@ -782,7 +921,7 @@
 							</div>
 
 							<div class="mt-2">
-								<div class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1">
+								<div class=" self-center text-xs text-base-800 dark:text-base-200 mb-1">
 									{$i18n.t('settings.admin.web.jinaApiKey.label')}
 								</div>
 
@@ -798,7 +937,7 @@
 							<div>
 								<label
 									for="bing-search-v7-endpoint"
-									class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1 block"
+									class=" self-center text-xs text-base-800 dark:text-base-200 mb-1 block"
 								>
 									{$i18n.t('settings.admin.web.bingSearchV7Endpoint.label')}
 								</label>
@@ -807,7 +946,7 @@
 									<div class="flex-1">
 										<input
 											id="bing-search-v7-endpoint"
-											class="w-full rounded-lg border border-gray-100/50 bg-gray-50/40 px-2 py-1.5 text-xs text-gray-700 outline-hidden transition-colors focus:border-blue-400 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-300 dark:focus:border-blue-500"
+											class="w-full rounded-lg border border-base-100/50 bg-base-50/40 px-2 py-1.5 text-xs text-base-700 outline-hidden transition-colors focus:border-blue-400 dark:border-base-0/[0.04] dark:bg-base-0/[0.03] dark:text-base-300 dark:focus:border-blue-500"
 											type="text"
 											placeholder={$i18n.t('Enter Bing Search V7 Endpoint')}
 											bind:value={webConfig.BING_SEARCH_V7_ENDPOINT}
@@ -818,7 +957,7 @@
 							</div>
 
 							<div class="mt-2">
-								<div class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1">
+								<div class=" self-center text-xs text-base-800 dark:text-base-200 mb-1">
 									{$i18n.t('settings.admin.web.bingSearchV7SubscriptionKey.label')}
 								</div>
 
@@ -832,7 +971,7 @@
 					{:else if webConfig.WEB_SEARCH_ENGINE === 'exa'}
 						<div class="mb-2.5 flex w-full flex-col">
 							<div>
-								<div class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1">
+								<div class=" self-center text-xs text-base-800 dark:text-base-200 mb-1">
 									{$i18n.t('settings.admin.web.exaApiKey.label')}
 								</div>
 
@@ -843,10 +982,10 @@
 								/>
 							</div>
 							<AdminSettingField
-								className="mt-1.5"
+								className="mt-2"
 								label={$i18n.t('settings.admin.web.maxContentLength.label')}
-								forId="exa-max-content-length"
 								description={$i18n.t('settings.admin.web.maxContentLength.description')}
+								forId="exa-max-content-length"
 							>
 								<input
 									id="exa-max-content-length"
@@ -860,9 +999,9 @@
 							</AdminSettingField>
 						</div>
 					{:else if webConfig.WEB_SEARCH_ENGINE === 'perplexity'}
-						<div class="mb-2.5 flex w-full flex-col">
+						<div class="flex w-full flex-col">
 							<div>
-								<div class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1">
+								<div class=" self-center text-xs text-base-800 dark:text-base-200 mb-1">
 									{$i18n.t('settings.admin.web.perplexityApiKey.label')}
 								</div>
 
@@ -874,18 +1013,18 @@
 							</div>
 						</div>
 
-						<div class="mb-2.5 flex w-full flex-col">
+						<div class="flex w-full flex-col">
 							<div>
 								<label
 									for="perplexity-model"
-									class="self-center text-xs text-gray-600 dark:text-gray-400 mb-1 block"
+									class="self-center text-xs text-base-800 dark:text-base-200 mb-1 block"
 								>
 									{$i18n.t('settings.admin.web.perplexityModel.label')}
 								</label>
 								<input
 									id="perplexity-model"
 									list="perplexity-model-list"
-									class="w-full rounded-lg border border-gray-100/50 bg-gray-50/40 px-2 py-1.5 text-xs text-gray-700 outline-hidden transition-colors focus:border-blue-400 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-300 dark:focus:border-blue-500"
+									class="w-full rounded-lg border border-base-100/50 bg-base-50/40 px-2 py-1.5 text-xs text-base-700 outline-hidden transition-colors focus:border-blue-400 dark:border-base-0/[0.04] dark:bg-base-0/[0.03] dark:text-base-300 dark:focus:border-blue-500"
 									bind:value={webConfig.PERPLEXITY_MODEL}
 								/>
 
@@ -903,7 +1042,7 @@
 							<div>
 								<label
 									for="perplexity-search-context-usage"
-									class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1 block"
+									class=" self-center text-xs text-base-800 dark:text-base-200 mb-1 block"
 								>
 									{$i18n.t('settings.admin.web.perplexitySearchContextUsage.label')}
 								</label>
@@ -923,7 +1062,7 @@
 							<div>
 								<label
 									for="microsoft-web-iq-api-base-url"
-									class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1 block"
+									class=" self-center text-xs text-base-800 dark:text-base-200 mb-1 block"
 								>
 									{$i18n.t('settings.admin.web.microsoftWebIqApiBaseUrl.label')}
 								</label>
@@ -932,7 +1071,7 @@
 									<div class="flex-1">
 										<input
 											id="microsoft-web-iq-api-base-url"
-											class="w-full rounded-lg border border-gray-100/50 bg-gray-50/40 px-2 py-1.5 text-xs text-gray-700 outline-hidden transition-colors focus:border-blue-400 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-300 dark:focus:border-blue-500"
+											class="w-full rounded-lg border border-base-100/50 bg-base-50/40 px-2 py-1.5 text-xs text-base-700 outline-hidden transition-colors focus:border-blue-400 dark:border-base-0/[0.04] dark:bg-base-0/[0.03] dark:text-base-300 dark:focus:border-blue-500"
 											type="text"
 											placeholder={$i18n.t('Enter Microsoft Web IQ API Base URL')}
 											bind:value={webConfig.MICROSOFT_WEB_IQ_API_BASE_URL}
@@ -943,7 +1082,7 @@
 							</div>
 
 							<div class="mt-2">
-								<div class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1">
+								<div class=" self-center text-xs text-base-800 dark:text-base-200 mb-1">
 									{$i18n.t('settings.admin.web.microsoftWebIqApiKey.label')}
 								</div>
 
@@ -957,14 +1096,14 @@
 							<div class="mt-2">
 								<label
 									for="microsoft-web-iq-language"
-									class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1 block"
+									class=" self-center text-xs text-base-800 dark:text-base-200 mb-1 block"
 								>
 									{$i18n.t('settings.admin.web.language.label')}
 								</label>
 
 								<input
 									id="microsoft-web-iq-language"
-									class="w-full rounded-lg border border-gray-100/50 bg-gray-50/40 px-2 py-1.5 text-xs text-gray-700 outline-hidden transition-colors focus:border-blue-400 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-300 dark:focus:border-blue-500"
+									class="w-full rounded-lg border border-base-100/50 bg-base-50/40 px-2 py-1.5 text-xs text-base-700 outline-hidden transition-colors focus:border-blue-400 dark:border-base-0/[0.04] dark:bg-base-0/[0.03] dark:text-base-300 dark:focus:border-blue-500"
 									type="text"
 									placeholder={$i18n.t('Enter language')}
 									bind:value={webConfig.MICROSOFT_WEB_IQ_LANGUAGE}
@@ -973,9 +1112,9 @@
 							</div>
 						</div>
 					{:else if webConfig.WEB_SEARCH_ENGINE === 'sougou'}
-						<div class="mb-2.5 flex w-full flex-col">
+						<div class="flex w-full flex-col">
 							<div>
-								<div class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1">
+								<div class=" self-center text-xs text-base-800 dark:text-base-200 mb-1">
 									{$i18n.t('settings.admin.web.sougouSearchApiSid.label')}
 								</div>
 
@@ -988,7 +1127,7 @@
 						</div>
 						<div class="mb-2.5 flex w-full flex-col">
 							<div>
-								<div class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1">
+								<div class=" self-center text-xs text-base-800 dark:text-base-200 mb-1">
 									{$i18n.t('settings.admin.web.sougouSearchApiSk.label')}
 								</div>
 
@@ -1004,7 +1143,7 @@
 							<div>
 								<label
 									for="firecrawl-api-base-url"
-									class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1 block"
+									class=" self-center text-xs text-base-800 dark:text-base-200 mb-1 block"
 								>
 									{$i18n.t('settings.admin.web.firecrawlApiBaseUrl.label')}
 								</label>
@@ -1013,7 +1152,7 @@
 									<div class="flex-1">
 										<input
 											id="firecrawl-api-base-url"
-											class="w-full rounded-lg border border-gray-100/50 bg-gray-50/40 px-2 py-1.5 text-xs text-gray-700 outline-hidden transition-colors focus:border-blue-400 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-300 dark:focus:border-blue-500"
+											class="w-full rounded-lg border border-base-100/50 bg-base-50/40 px-2 py-1.5 text-xs text-base-700 outline-hidden transition-colors focus:border-blue-400 dark:border-base-0/[0.04] dark:bg-base-0/[0.03] dark:text-base-300 dark:focus:border-blue-500"
 											type="text"
 											placeholder={$i18n.t('Enter Firecrawl API Base URL')}
 											bind:value={webConfig.FIRECRAWL_API_BASE_URL}
@@ -1024,7 +1163,7 @@
 							</div>
 
 							<div class="mt-2">
-								<div class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1">
+								<div class=" self-center text-xs text-base-800 dark:text-base-200 mb-1">
 									{$i18n.t('settings.admin.web.firecrawlApiKey.label')}
 								</div>
 
@@ -1038,7 +1177,7 @@
 							<div class="mt-2">
 								<label
 									for="firecrawl-timeout"
-									class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1 block"
+									class=" self-center text-xs text-base-800 dark:text-base-200 mb-1 block"
 								>
 									{$i18n.t('settings.admin.web.firecrawlTimeoutS.label')}
 								</label>
@@ -1047,7 +1186,7 @@
 									<div class="flex-1">
 										<input
 											id="firecrawl-timeout"
-											class="w-full rounded-lg border border-gray-100/50 bg-gray-50/40 px-2 py-1.5 text-xs text-gray-700 outline-hidden transition-colors focus:border-blue-400 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-300 dark:focus:border-blue-500"
+											class="w-full rounded-lg border border-base-100/50 bg-base-50/40 px-2 py-1.5 text-xs text-base-700 outline-hidden transition-colors focus:border-blue-400 dark:border-base-0/[0.04] dark:bg-base-0/[0.03] dark:text-base-300 dark:focus:border-blue-500"
 											type="number"
 											placeholder={$i18n.t('Enter Firecrawl Timeout')}
 											bind:value={webConfig.FIRECRAWL_TIMEOUT}
@@ -1062,7 +1201,7 @@
 							<div>
 								<label
 									for="external-web-search-url"
-									class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1 block"
+									class=" self-center text-xs text-base-800 dark:text-base-200 mb-1 block"
 								>
 									{$i18n.t('settings.admin.web.externalWebSearchUrl.label')}
 								</label>
@@ -1071,7 +1210,7 @@
 									<div class="flex-1">
 										<input
 											id="external-web-search-url"
-											class="w-full rounded-lg border border-gray-100/50 bg-gray-50/40 px-2 py-1.5 text-xs text-gray-700 outline-hidden transition-colors focus:border-blue-400 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-300 dark:focus:border-blue-500"
+											class="w-full rounded-lg border border-base-100/50 bg-base-50/40 px-2 py-1.5 text-xs text-base-700 outline-hidden transition-colors focus:border-blue-400 dark:border-base-0/[0.04] dark:bg-base-0/[0.03] dark:text-base-300 dark:focus:border-blue-500"
 											type="text"
 											placeholder={$i18n.t('Enter External Web Search URL')}
 											bind:value={webConfig.EXTERNAL_WEB_SEARCH_URL}
@@ -1082,7 +1221,7 @@
 							</div>
 
 							<div class="mt-2">
-								<div class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1">
+								<div class=" self-center text-xs text-base-800 dark:text-base-200 mb-1">
 									{$i18n.t('settings.admin.web.externalWebSearchApiKey.label')}
 								</div>
 
@@ -1098,7 +1237,7 @@
 							<div>
 								<label
 									for="yandex-web-search-url"
-									class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1 block"
+									class=" self-center text-xs text-base-800 dark:text-base-200 mb-1 block"
 								>
 									{$i18n.t('settings.admin.web.yandexWebSearchUrl.label')}
 								</label>
@@ -1107,7 +1246,7 @@
 									<div class="flex-1">
 										<input
 											id="yandex-web-search-url"
-											class="w-full rounded-lg border border-gray-100/50 bg-gray-50/40 px-2 py-1.5 text-xs text-gray-700 outline-hidden transition-colors focus:border-blue-400 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-300 dark:focus:border-blue-500"
+											class="w-full rounded-lg border border-base-100/50 bg-base-50/40 px-2 py-1.5 text-xs text-base-700 outline-hidden transition-colors focus:border-blue-400 dark:border-base-0/[0.04] dark:bg-base-0/[0.03] dark:text-base-300 dark:focus:border-blue-500"
 											type="text"
 											placeholder={$i18n.t('Enter Yandex Web Search URL')}
 											bind:value={webConfig.YANDEX_WEB_SEARCH_URL}
@@ -1118,7 +1257,7 @@
 							</div>
 
 							<div class="mt-2">
-								<div class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1">
+								<div class=" self-center text-xs text-base-800 dark:text-base-200 mb-1">
 									{$i18n.t('settings.admin.web.yandexWebSearchApiKey.label')}
 								</div>
 
@@ -1129,8 +1268,8 @@
 								/>
 							</div>
 
-							<div class="mb-2.5">
-								<div class=" mb-1 text-xs text-gray-600 dark:text-gray-400">
+							<div class="mt-2">
+								<div class=" mb-1 text-xs text-base-800 dark:text-base-200">
 									{$i18n.t('settings.admin.web.yandexWebSearchConfig.label')}
 								</div>
 
@@ -1143,6 +1282,7 @@
 									<Textarea
 										className={textareaClass}
 										bind:value={webConfig.YANDEX_WEB_SEARCH_CONFIG}
+										maxSize={200}
 										placeholder={$i18n.t(
 											'Leave empty to use the default config, or enter a valid json (see https://yandex.cloud/en/docs/search-api/api-ref/WebSearch/search#yandex.cloud.searchapi.v2.WebSearchRequest)'
 										)}
@@ -1153,7 +1293,7 @@
 					{:else if webConfig.WEB_SEARCH_ENGINE === 'youcom'}
 						<div class="mb-2.5 flex w-full flex-col">
 							<div>
-								<div class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1">
+								<div class=" self-center text-xs text-base-800 dark:text-base-200 mb-1">
 									{$i18n.t('settings.admin.web.youComApiKey.label')}
 								</div>
 
@@ -1167,7 +1307,7 @@
 					{:else if webConfig.WEB_SEARCH_ENGINE === 'linkup'}
 						<div class="mb-2.5 flex w-full flex-col">
 							<div>
-								<div class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1">
+								<div class=" self-center text-xs text-base-800 dark:text-base-200 mb-1">
 									{$i18n.t('settings.admin.web.linkupApiKey.label')}
 								</div>
 
@@ -1179,13 +1319,14 @@
 							</div>
 
 							<div class="mt-2">
-								<div class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1">
+								<div class=" self-center text-xs text-base-800 dark:text-base-200 mb-1">
 									{$i18n.t('settings.admin.web.parameters.label')}
 								</div>
 
 								<Textarea
 									className={textareaClass}
 									bind:value={webConfig.LINKUP_SEARCH_PARAMS}
+									maxSize={200}
 									placeholder={`{\n  "depth": "standard",\n  "outputType": "sourcedAnswer"\n}`}
 								/>
 							</div>
@@ -1195,7 +1336,7 @@
 							<div>
 								<label
 									for="openserp-base-url"
-									class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1 block"
+									class=" self-center text-xs text-base-800 dark:text-base-200 mb-1 block"
 								>
 									{$i18n.t('settings.admin.web.openserpUrl.label')}
 								</label>
@@ -1203,7 +1344,7 @@
 								<div class="flex-1">
 									<input
 										id="openserp-base-url"
-										class="w-full rounded-lg border border-gray-100/50 bg-gray-50/40 px-2 py-1.5 text-xs text-gray-700 outline-hidden transition-colors focus:border-blue-400 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-300 dark:focus:border-blue-500"
+										class="w-full rounded-lg border border-base-100/50 bg-base-50/40 px-2 py-1.5 text-xs text-base-700 outline-hidden transition-colors focus:border-blue-400 dark:border-base-0/[0.04] dark:bg-base-0/[0.03] dark:text-base-300 dark:focus:border-blue-500"
 										type="text"
 										placeholder={$i18n.t('Enter OpenSERP Base URL')}
 										bind:value={webConfig.OPENSERP_BASE_URL}
@@ -1220,7 +1361,7 @@
 							<div>
 								<label
 									for="ddgs-backend"
-									class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1 block"
+									class=" self-center text-xs text-base-800 dark:text-base-200 mb-1 block"
 								>
 									{$i18n.t('settings.admin.web.ddgsBackend.label')}
 								</label>
@@ -1259,14 +1400,14 @@
 							<div class="w-full">
 								<label
 									for="web-search-result-count"
-									class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1 block"
+									class=" self-center text-xs text-base-800 dark:text-base-200 mb-1 block"
 								>
 									{$i18n.t('settings.admin.web.searchResultCount.label')}
 								</label>
 
 								<input
 									id="web-search-result-count"
-									class="w-full rounded-lg border border-gray-100/50 bg-gray-50/40 px-2 py-1.5 text-xs text-gray-700 outline-hidden transition-colors focus:border-blue-400 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-300 dark:focus:border-blue-500"
+									class="w-full rounded-lg border border-base-100/50 bg-base-50/40 px-2 py-1.5 text-xs text-base-700 outline-hidden transition-colors focus:border-blue-400 dark:border-base-0/[0.04] dark:bg-base-0/[0.03] dark:text-base-300 dark:focus:border-blue-500"
 									placeholder={$i18n.t('settings.admin.web.searchResultCount.label')}
 									bind:value={webConfig.WEB_SEARCH_RESULT_COUNT}
 									required
@@ -1276,7 +1417,7 @@
 							<div class="w-full">
 								<label
 									for="web-search-concurrent-requests"
-									class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1 block"
+									class=" self-center text-xs text-base-800 dark:text-base-200 mb-1 block"
 								>
 									<Tooltip
 										content={$i18n.t('settings.admin.web.searchResultCount.description')}
@@ -1288,7 +1429,7 @@
 
 								<input
 									id="web-search-concurrent-requests"
-									class="w-full rounded-lg border border-gray-100/50 bg-gray-50/40 px-2 py-1.5 text-xs text-gray-700 outline-hidden transition-colors focus:border-blue-400 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-300 dark:focus:border-blue-500"
+									class="w-full rounded-lg border border-base-100/50 bg-base-50/40 px-2 py-1.5 text-xs text-base-700 outline-hidden transition-colors focus:border-blue-400 dark:border-base-0/[0.04] dark:bg-base-0/[0.03] dark:text-base-300 dark:focus:border-blue-500"
 									placeholder={$i18n.t('settings.admin.web.concurrentRequests.label')}
 									bind:value={webConfig.WEB_SEARCH_CONCURRENT_REQUESTS}
 									type="number"
@@ -1298,20 +1439,20 @@
 						</div>
 					</AdminSettingField>
 
-					<AdminSettingField
+					<AdminSettingRow
 						label={$i18n.t('settings.admin.web.fetchUrlContentLengthLimit.label')}
 						description={$i18n.t('settings.admin.web.fetchUrlContentLengthLimit.description')}
-						forId="web-fetch-max-content-length"
+						let:labelId
 					>
 						<input
-							id="web-fetch-max-content-length"
-							class={inputClass}
+							id={`${labelId}-control`}
+							class="{inputClass} w-28!"
 							placeholder={$i18n.t('No limit')}
 							bind:value={webConfig.WEB_FETCH_MAX_CONTENT_LENGTH}
 							type="number"
 							min="0"
 						/>
-					</AdminSettingField>
+					</AdminSettingRow>
 
 					<AdminSettingField
 						label={$i18n.t('settings.admin.web.domainFilterList.label')}
@@ -1388,7 +1529,7 @@
 
 				{#if webConfig.WEB_LOADER_ENGINE === 'exa'}
 					{#if webConfig.ENABLE_WEB_SEARCH && webConfig.WEB_SEARCH_ENGINE === 'exa'}
-						<p class="text-xs text-gray-500 dark:text-gray-400">
+						<p class="text-xs text-base-500 dark:text-base-400">
 							{$i18n.t('Exa search and web loading share the API key configured above.')}
 						</p>
 					{:else}
@@ -1431,7 +1572,7 @@
 						<div>
 							<label
 								for="playwright-ws-url"
-								class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1 block"
+								class=" self-center text-xs text-base-800 dark:text-base-200 mb-1 block"
 							>
 								{$i18n.t('settings.admin.web.playwrightWebsocketUrl.label')}
 							</label>
@@ -1440,7 +1581,7 @@
 								<div class="flex-1">
 									<input
 										id="playwright-ws-url"
-										class="w-full rounded-lg border border-gray-100/50 bg-gray-50/40 px-2 py-1.5 text-xs text-gray-700 outline-hidden transition-colors focus:border-blue-400 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-300 dark:focus:border-blue-500"
+										class="w-full rounded-lg border border-base-100/50 bg-base-50/40 px-2 py-1.5 text-xs text-base-700 outline-hidden transition-colors focus:border-blue-400 dark:border-base-0/[0.04] dark:bg-base-0/[0.03] dark:text-base-300 dark:focus:border-blue-500"
 										type="text"
 										placeholder={$i18n.t('Enter Playwright WebSocket URL')}
 										bind:value={webConfig.PLAYWRIGHT_WS_URL}
@@ -1453,7 +1594,7 @@
 						<div class="mt-2">
 							<label
 								for="playwright-timeout"
-								class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1 block"
+								class=" self-center text-xs text-base-800 dark:text-base-200 mb-1 block"
 							>
 								{$i18n.t('settings.admin.web.playwrightTimeoutMs.label')}
 							</label>
@@ -1462,7 +1603,7 @@
 								<div class="flex-1">
 									<input
 										id="playwright-timeout"
-										class="w-full rounded-lg border border-gray-100/50 bg-gray-50/40 px-2 py-1.5 text-xs text-gray-700 outline-hidden transition-colors focus:border-blue-400 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-300 dark:focus:border-blue-500"
+										class="w-full rounded-lg border border-base-100/50 bg-base-50/40 px-2 py-1.5 text-xs text-base-700 outline-hidden transition-colors focus:border-blue-400 dark:border-base-0/[0.04] dark:bg-base-0/[0.03] dark:text-base-300 dark:focus:border-blue-500"
 										placeholder={$i18n.t('Enter Playwright Timeout')}
 										bind:value={webConfig.PLAYWRIGHT_TIMEOUT}
 										autocomplete="off"
@@ -1476,7 +1617,7 @@
 						<div>
 							<label
 								for="web-loader-firecrawl-api-base-url"
-								class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1 block"
+								class=" self-center text-xs text-base-800 dark:text-base-200 mb-1 block"
 							>
 								{$i18n.t('settings.admin.web.firecrawlApiBaseUrl.label')}
 							</label>
@@ -1485,7 +1626,7 @@
 								<div class="flex-1">
 									<input
 										id="web-loader-firecrawl-api-base-url"
-										class="w-full rounded-lg border border-gray-100/50 bg-gray-50/40 px-2 py-1.5 text-xs text-gray-700 outline-hidden transition-colors focus:border-blue-400 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-300 dark:focus:border-blue-500"
+										class="w-full rounded-lg border border-base-100/50 bg-base-50/40 px-2 py-1.5 text-xs text-base-700 outline-hidden transition-colors focus:border-blue-400 dark:border-base-0/[0.04] dark:bg-base-0/[0.03] dark:text-base-300 dark:focus:border-blue-500"
 										type="text"
 										placeholder={$i18n.t('Enter Firecrawl API Base URL')}
 										bind:value={webConfig.FIRECRAWL_API_BASE_URL}
@@ -1496,7 +1637,7 @@
 						</div>
 
 						<div class="mt-2">
-							<div class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1">
+							<div class=" self-center text-xs text-base-800 dark:text-base-200 mb-1">
 								{$i18n.t('settings.admin.web.firecrawlApiKey.label')}
 							</div>
 
@@ -1512,7 +1653,7 @@
 						<div>
 							<label
 								for="tavily-extract-depth"
-								class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1 block"
+								class=" self-center text-xs text-base-800 dark:text-base-200 mb-1 block"
 							>
 								{$i18n.t('settings.admin.web.tavilyExtractDepth.label')}
 							</label>
@@ -1521,7 +1662,7 @@
 								<div class="flex-1">
 									<input
 										id="tavily-extract-depth"
-										class="w-full rounded-lg border border-gray-100/50 bg-gray-50/40 px-2 py-1.5 text-xs text-gray-700 outline-hidden transition-colors focus:border-blue-400 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-300 dark:focus:border-blue-500"
+										class="w-full rounded-lg border border-base-100/50 bg-base-50/40 px-2 py-1.5 text-xs text-base-700 outline-hidden transition-colors focus:border-blue-400 dark:border-base-0/[0.04] dark:bg-base-0/[0.03] dark:text-base-300 dark:focus:border-blue-500"
 										type="text"
 										placeholder={$i18n.t('Enter Tavily Extract Depth')}
 										bind:value={webConfig.TAVILY_EXTRACT_DEPTH}
@@ -1533,7 +1674,7 @@
 
 						{#if !webConfig.ENABLE_WEB_SEARCH || webConfig.WEB_SEARCH_ENGINE !== 'tavily'}
 							<div class="mt-2">
-								<div class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1">
+								<div class=" self-center text-xs text-base-800 dark:text-base-200 mb-1">
 									{$i18n.t('settings.admin.web.tavilyApiKey.label')}
 								</div>
 
@@ -1551,7 +1692,7 @@
 							<div>
 								<label
 									for="web-loader-microsoft-web-iq-api-base-url"
-									class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1 block"
+									class=" self-center text-xs text-base-800 dark:text-base-200 mb-1 block"
 								>
 									{$i18n.t('settings.admin.web.microsoftWebIqApiBaseUrl.label')}
 								</label>
@@ -1560,7 +1701,7 @@
 									<div class="flex-1">
 										<input
 											id="web-loader-microsoft-web-iq-api-base-url"
-											class="w-full rounded-lg border border-gray-100/50 bg-gray-50/40 px-2 py-1.5 text-xs text-gray-700 outline-hidden transition-colors focus:border-blue-400 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-300 dark:focus:border-blue-500"
+											class="w-full rounded-lg border border-base-100/50 bg-base-50/40 px-2 py-1.5 text-xs text-base-700 outline-hidden transition-colors focus:border-blue-400 dark:border-base-0/[0.04] dark:bg-base-0/[0.03] dark:text-base-300 dark:focus:border-blue-500"
 											type="text"
 											placeholder={$i18n.t('Enter Microsoft Web IQ API Base URL')}
 											bind:value={webConfig.MICROSOFT_WEB_IQ_API_BASE_URL}
@@ -1571,7 +1712,7 @@
 							</div>
 
 							<div class="mt-2">
-								<div class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1">
+								<div class=" self-center text-xs text-base-800 dark:text-base-200 mb-1">
 									{$i18n.t('settings.admin.web.microsoftWebIqApiKey.label')}
 								</div>
 
@@ -1585,14 +1726,14 @@
 							<div class="mt-2">
 								<label
 									for="web-loader-microsoft-web-iq-language"
-									class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1 block"
+									class=" self-center text-xs text-base-800 dark:text-base-200 mb-1 block"
 								>
 									{$i18n.t('settings.admin.web.language.label')}
 								</label>
 
 								<input
 									id="web-loader-microsoft-web-iq-language"
-									class="w-full rounded-lg border border-gray-100/50 bg-gray-50/40 px-2 py-1.5 text-xs text-gray-700 outline-hidden transition-colors focus:border-blue-400 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-300 dark:focus:border-blue-500"
+									class="w-full rounded-lg border border-base-100/50 bg-base-50/40 px-2 py-1.5 text-xs text-base-700 outline-hidden transition-colors focus:border-blue-400 dark:border-base-0/[0.04] dark:bg-base-0/[0.03] dark:text-base-300 dark:focus:border-blue-500"
 									type="text"
 									placeholder={$i18n.t('Enter language')}
 									bind:value={webConfig.MICROSOFT_WEB_IQ_LANGUAGE}
@@ -1606,7 +1747,7 @@
 						<div>
 							<label
 								for="external-web-loader-url"
-								class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1 block"
+								class=" self-center text-xs text-base-800 dark:text-base-200 mb-1 block"
 							>
 								{$i18n.t('settings.admin.web.externalWebLoaderUrl.label')}
 							</label>
@@ -1615,7 +1756,7 @@
 								<div class="flex-1">
 									<input
 										id="external-web-loader-url"
-										class="w-full rounded-lg border border-gray-100/50 bg-gray-50/40 px-2 py-1.5 text-xs text-gray-700 outline-hidden transition-colors focus:border-blue-400 dark:border-white/[0.04] dark:bg-white/[0.03] dark:text-gray-300 dark:focus:border-blue-500"
+										class="w-full rounded-lg border border-base-100/50 bg-base-50/40 px-2 py-1.5 text-xs text-base-700 outline-hidden transition-colors focus:border-blue-400 dark:border-base-0/[0.04] dark:bg-base-0/[0.03] dark:text-base-300 dark:focus:border-blue-500"
 										type="text"
 										placeholder={$i18n.t('Enter External Web Loader URL')}
 										bind:value={webConfig.EXTERNAL_WEB_LOADER_URL}
@@ -1626,7 +1767,7 @@
 						</div>
 
 						<div class="mt-2">
-							<div class=" self-center text-xs text-gray-600 dark:text-gray-400 mb-1">
+							<div class=" self-center text-xs text-base-800 dark:text-base-200 mb-1">
 								{$i18n.t('settings.admin.web.externalWebLoaderApiKey.label')}
 							</div>
 
@@ -1685,12 +1826,12 @@
 			</AdminSettingSection>
 		{/if}
 	</div>
-	<div class="flex justify-end pt-6 text-sm font-normal">
-		<button
-			class="flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-gray-900 px-2.5 text-xs font-normal text-white transition hover:bg-black disabled:opacity-60 dark:bg-gray-100 dark:text-gray-900 dark:hover:bg-white"
-			type="submit"
-		>
-			{$i18n.t('Save')}
-		</button>
+	<div class="flex justify-end pt-3 text-sm font-normal">
+		<AdminSettingSaveButton
+			settings={webConfig}
+			{savedConfig}
+			labels={settingLabels}
+			{sensitiveKeys}
+		/>
 	</div>
 </form>

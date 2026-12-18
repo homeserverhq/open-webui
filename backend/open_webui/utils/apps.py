@@ -26,7 +26,8 @@ from open_webui.models.channels import Channel, ChannelMember, ChannelModel, Cha
 from open_webui.models.config import Config
 from open_webui.models.messages import Message, MessageForm, Messages
 from open_webui.models.users import UserModel, Users
-from open_webui.tasks import create_task
+from open_webui.runs import create_run
+from open_webui.utils.auth import is_verified_user
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -174,13 +175,13 @@ def _serialize_json(value: Any) -> bytes:
     return json.dumps(value, separators=(',', ':'), ensure_ascii=False).encode()
 
 
-def create_app_context_token(app: AppModel, purpose: str, data: dict, expires_in: int = 900) -> str:
+def create_app_context_token(app: AppModel, typ: str, data: dict, expires_in: int = 900) -> str:
     payload = base64.urlsafe_b64encode(
         _serialize_json(
             {
                 **data,
                 'app_id': app.id,
-                'purpose': purpose,
+                'typ': typ,
                 'exp': int(time.time()) + expires_in,
                 'nonce': str(uuid.uuid4()),
             }
@@ -190,7 +191,7 @@ def create_app_context_token(app: AppModel, purpose: str, data: dict, expires_in
     return payload + '.' + base64.urlsafe_b64encode(signature).decode()
 
 
-def decode_app_context_token(app: AppModel, purpose: str, token: str) -> dict:
+def decode_app_context_token(app: AppModel, typ: str, token: str) -> dict:
     try:
         payload, signature = token.split('.')
         decoded_signature = base64.b64decode(signature, altchars=b'-_', validate=True)
@@ -203,7 +204,7 @@ def decode_app_context_token(app: AppModel, purpose: str, token: str) -> dict:
         if not hmac.compare_digest(decoded_signature, _sign_app_context(app, payload)):
             raise ValueError('Invalid context signature')
         data = json.loads(decoded_payload)
-        if data['app_id'] != app.id or data['purpose'] != purpose or data['exp'] <= time.time():
+        if data['app_id'] != app.id or data['typ'] != typ or data['exp'] <= time.time():
             raise ValueError('Expired context')
         return data
     except Exception:
@@ -245,6 +246,8 @@ async def get_app_by_id(app_id: str, db: AsyncSession, require_active: bool = Fa
 
 
 async def has_app_access(app: AppModel, user: UserModel, db: AsyncSession) -> bool:
+    if not is_verified_user(user):
+        return False
     return user.role == 'admin' or await AccessGrants.has_access(user.id, 'app', app.id, 'read', db=db)
 
 
@@ -263,7 +266,7 @@ async def check_app_channel_access(
     if not channel or channel.type == 'dm' or channel.deleted_at or channel.archived_at:
         raise HTTPException(404, 'Channel unavailable')
     if user:
-        if user.role not in ('user', 'admin'):
+        if not is_verified_user(user):
             raise HTTPException(403, 'User is inactive')
         if user.role == 'admin':
             return channel
@@ -341,7 +344,7 @@ async def publish_app_message_event(message, kind):
     if kind == 'channel.message.deleted':
         value = {k: value[k] for k in ('id', 'channel_id', 'parent_id', 'author', 'updated_at')}
     # shortcut: events are lost on failure/restart; add durable delivery only if replay becomes required.
-    await create_task(None, send_app_message_event(value, kind, time.time_ns()))
+    await create_run(None, send_app_message_event(value, kind, time.time_ns()))
 
 
 async def send_app_message_event(message, kind, created_at):
@@ -561,7 +564,7 @@ async def generate_app_channel_reply(
     if (app.api_key, app.data['manifest']['public_key']) != checked_key:
         raise HTTPException(403, 'App credentials changed')
     user = await Users.get_user_by_id(user.id, db=db)
-    if not user:
+    if not is_verified_user(user):
         raise HTTPException(403, 'Actor is unavailable')
     try:
         reply = AppChannelReply.model_validate(raw)
@@ -615,7 +618,7 @@ async def get_app_channels(app: AppModel, db: AsyncSession):
 async def authorize_app_execution(form_data: AppTokenForm, app: AppModel, db: AsyncSession):
     value = decode_app_context_token(app, 'execution', form_data.token)
     user = await Users.get_user_by_id(value['actor_id'], db=db)
-    if not user:
+    if not is_verified_user(user):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail='Actor is unavailable')
     await check_app_invocation_access(app, value['channel_id'], user, db=db)
     require_scope(app, value['scope'])
@@ -633,7 +636,7 @@ async def verify_app_event(form_data: AppTokenForm, app: AppModel, db: AsyncSess
     value = decode_app_context_token(app, 'event', form_data.token)
     await check_app_channel_membership(app, value['channel']['id'], db=db)
     require_scope(app, 'channels:messages:read')
-    return {k: v for k, v in value.items() if k not in ('purpose', 'exp', 'nonce')}
+    return {k: v for k, v in value.items() if k not in ('typ', 'exp', 'nonce')}
 
 
 async def get_app_channel_messages(

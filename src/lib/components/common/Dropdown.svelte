@@ -27,14 +27,20 @@
 	/** CSS classes for the dropdown content container */
 	export let contentClass = '';
 
-	/** Max height for the dropdown content */
-	export let maxHeight = 'min(32rem, calc(100dvh - 2rem))';
+	const DEFAULT_MAX_HEIGHT = 'min(32rem, calc(100dvh - 2rem))';
+
+	/** Max height for the dropdown content; undefined uses the default */
+	export let maxHeight: string | undefined = undefined;
+	$: effectiveMaxHeight = maxHeight ?? DEFAULT_MAX_HEIGHT;
 
 	/** Side offset in px */
 	export let sideOffset = 4;
 
 	/** Position against the visual viewport, e.g. when the mobile keyboard is open */
 	export let visualViewportAware = false;
+
+	export let role: 'menu' | 'dialog' = 'menu';
+	export let ariaLabel: string | undefined = undefined;
 
 	let triggerEl: HTMLElement | null = null;
 	let triggerControl: HTMLElement | null = null;
@@ -43,8 +49,13 @@
 	let shouldFocusContent = false;
 	let positionFrame: number | undefined;
 	let settleTimers: number[] = [];
-	let resolvedMaxHeight = maxHeight;
+	let resolvedMaxHeight = maxHeight ?? DEFAULT_MAX_HEIGHT;
 	let lastContentHeight = 0;
+	let heightConstrained = false;
+	$: if (show) {
+		resolvedMaxHeight = effectiveMaxHeight;
+		schedulePositionUpdate();
+	}
 
 	/** Svelte action: moves the node to document.body and keeps it positioned as it resizes */
 	function portal(node: HTMLElement) {
@@ -58,14 +69,30 @@
 		});
 		resizeObserver.observe(node);
 
+		const triggerResizeObserver = new ResizeObserver(positionContent);
+		if (triggerEl) triggerResizeObserver.observe(anchorElement ?? triggerEl);
+
 		// Items can render after the menu opens, e.g. an async list.
-		const mutationObserver = new MutationObserver(markMenuItems);
-		mutationObserver.observe(node, { childList: true, subtree: true });
+		const mutationObserver = role === 'menu' ? new MutationObserver(markMenuItems) : null;
+		mutationObserver?.observe(node, { childList: true, subtree: true });
+
+		// Only an open menu listens on the window; long lists hold many closed ones.
+		window.addEventListener('click', handleOutsideInteraction, true);
+		window.addEventListener('dragstart', handleOutsideInteraction, true);
+		window.addEventListener('keydown', handleKeydown);
+		window.addEventListener('scroll', positionContent, true);
+		window.addEventListener('resize', positionContent);
 
 		return {
 			destroy() {
 				resizeObserver.disconnect();
-				mutationObserver.disconnect();
+				triggerResizeObserver.disconnect();
+				mutationObserver?.disconnect();
+				window.removeEventListener('click', handleOutsideInteraction, true);
+				window.removeEventListener('dragstart', handleOutsideInteraction, true);
+				window.removeEventListener('keydown', handleKeydown);
+				window.removeEventListener('scroll', positionContent, true);
+				window.removeEventListener('resize', positionContent);
 				lastContentHeight = 0;
 				if (node.parentNode) {
 					node.parentNode.removeChild(node);
@@ -80,7 +107,7 @@
 		triggerControl = node.querySelector<HTMLElement>(
 			'button, a[href], [tabindex]:not([tabindex="-1"])'
 		);
-		triggerControl?.setAttribute('aria-haspopup', 'true');
+		triggerControl?.setAttribute('aria-haspopup', role === 'dialog' ? 'dialog' : 'true');
 		triggerControl?.setAttribute('aria-expanded', String(expanded));
 		function handleClick(e: MouseEvent) {
 			e.preventDefault();
@@ -114,7 +141,11 @@
 	 */
 	function naturalContentHeight() {
 		if (!contentEl) return 0;
-		return Math.max(contentEl.scrollHeight || 0, contentEl.offsetHeight || 0);
+		const previousMaxHeight = contentEl.style.maxHeight;
+		contentEl.style.maxHeight = effectiveMaxHeight;
+		const height = Math.max(contentEl.scrollHeight || 0, contentEl.getBoundingClientRect().height);
+		contentEl.style.maxHeight = previousMaxHeight;
+		return height;
 	}
 
 	function visualViewportRect() {
@@ -130,7 +161,7 @@
 	function positionContentDefault() {
 		if (!triggerEl || !contentEl) return;
 		const rect = (anchorElement ?? triggerEl).getBoundingClientRect();
-		resolvedMaxHeight = maxHeight;
+		resolvedMaxHeight = effectiveMaxHeight;
 
 		contentEl.style.position = 'fixed';
 		contentEl.style.zIndex = '9999';
@@ -147,6 +178,18 @@
 			openAbove = false;
 		}
 
+		const pane = (anchorElement ?? triggerEl)
+			.closest('[data-panel-group]')
+			?.getBoundingClientRect();
+		if (pane) {
+			const fitsAboveInPane = rect.top - Math.max(pane.top, 0) - sideOffset >= contentHeight;
+			const fitsBelowInPane =
+				Math.min(pane.bottom, window.innerHeight) - rect.bottom - sideOffset >= contentHeight;
+			if (openAbove ? !fitsAboveInPane && fitsBelowInPane : !fitsBelowInPane && fitsAboveInPane) {
+				openAbove = !openAbove;
+			}
+		}
+
 		if (openAbove) {
 			contentEl.style.bottom = `${window.innerHeight - rect.top + sideOffset}px`;
 			contentEl.style.top = 'auto';
@@ -155,10 +198,26 @@
 			contentEl.style.bottom = 'auto';
 		}
 
-		if (align === 'end') {
+		const availableHeight = Math.max(0, openAbove ? spaceAbove : spaceBelow);
+		heightConstrained = contentHeight > availableHeight;
+		if (heightConstrained) {
+			resolvedMaxHeight = `min(${effectiveMaxHeight}, ${availableHeight}px)`;
+		}
+
+		const contentWidth = Math.max(
+			contentEl.scrollWidth || 0,
+			parseFloat(getComputedStyle(contentEl).width) || 0
+		);
+
+		if (align === 'center') {
+			// Centered on the trigger, kept on screen.
+			const left = rect.left + rect.width / 2 - contentWidth / 2;
+			contentEl.style.left = `${Math.max(16, Math.min(left, window.innerWidth - contentWidth - 16))}px`;
+			contentEl.style.right = 'auto';
+		} else if ((align === 'end') !== (document.documentElement.dir === 'rtl')) {
+			// `align` is logical: in RTL, start is the trigger's right edge.
 			let right = window.innerWidth - rect.right;
 			// Shift if overflowing left edge
-			const contentWidth = contentEl.offsetWidth || 0;
 			if (right + contentWidth > window.innerWidth) {
 				right = window.innerWidth - contentWidth - 16;
 			}
@@ -167,7 +226,6 @@
 		} else {
 			let left = rect.left;
 			// Shift if overflowing right edge
-			const contentWidth = contentEl.offsetWidth || 0;
 			if (left + contentWidth + 16 > window.innerWidth) {
 				left = window.innerWidth - contentWidth - 16;
 			}
@@ -199,6 +257,19 @@
 			openAbove = false;
 		}
 
+		const pane = (anchorElement ?? triggerEl)
+			.closest('[data-panel-group]')
+			?.getBoundingClientRect();
+		if (pane) {
+			const fitsAboveInPane =
+				rect.top - Math.max(pane.top, viewport.top + pad) - sideOffset >= contentHeight;
+			const fitsBelowInPane =
+				Math.min(pane.bottom, viewportBottom - pad) - rect.bottom - sideOffset >= contentHeight;
+			if (openAbove ? !fitsAboveInPane && fitsBelowInPane : !fitsBelowInPane && fitsAboveInPane) {
+				openAbove = !openAbove;
+			}
+		}
+
 		const availableHeight = Math.max(0, openAbove ? spaceAbove : spaceBelow);
 		const constrainedHeight = contentHeight
 			? Math.min(contentHeight, availableHeight)
@@ -206,23 +277,36 @@
 		const preferredTop = openAbove
 			? rect.top - constrainedHeight - sideOffset
 			: rect.bottom + sideOffset;
-		const contentWidth = contentEl.offsetWidth || 0;
-		const preferredLeft = align === 'end' && contentWidth ? rect.right - contentWidth : rect.left;
+		const contentWidth = Math.max(
+			contentEl.scrollWidth || 0,
+			parseFloat(getComputedStyle(contentEl).width) || 0
+		);
+		const alignRight = (align === 'end') !== (document.documentElement.dir === 'rtl');
+		const preferredLeft = alignRight && contentWidth ? rect.right - contentWidth : rect.left;
 		const maxLeft = contentWidth ? viewportRight - contentWidth - pad : preferredLeft;
 
-		contentEl.style.top = `${Math.max(
+		const top = Math.max(
 			viewport.top + pad,
 			Math.min(preferredTop, viewportBottom - pad - constrainedHeight)
-		)}px`;
-		contentEl.style.bottom = 'auto';
+		);
+		if (openAbove) {
+			contentEl.style.bottom = `${window.innerHeight - top - constrainedHeight}px`;
+			contentEl.style.top = 'auto';
+		} else {
+			contentEl.style.top = `${top}px`;
+			contentEl.style.bottom = 'auto';
+		}
 		contentEl.style.left = `${Math.max(viewport.left + pad, Math.min(preferredLeft, maxLeft))}px`;
 		contentEl.style.right = 'auto';
-		resolvedMaxHeight =
-			contentHeight > availableHeight ? `min(${maxHeight}, ${availableHeight}px)` : maxHeight;
+		heightConstrained = contentHeight > availableHeight;
+		resolvedMaxHeight = heightConstrained
+			? `min(${effectiveMaxHeight}, ${availableHeight}px)`
+			: effectiveMaxHeight;
 		contentEl.style.maxHeight = resolvedMaxHeight;
 	}
 
 	function positionContent() {
+		if (!show) return;
 		if (visualViewportAware) {
 			positionContentVisualViewport();
 		} else {
@@ -255,7 +339,7 @@
 
 	async function afterOpen() {
 		await tick();
-		markMenuItems();
+		if (role === 'menu') markMenuItems();
 		positionContent();
 
 		// Re-check after transition renders real dimensions
@@ -270,13 +354,11 @@
 			const firstControl = contentEl?.querySelector<HTMLElement>(
 				'button:not([disabled]), a[href], input'
 			);
-			(
-				(firstControl?.matches('input')
-					? firstControl
-					: contentEl?.querySelector<HTMLElement>('[role^="menuitem"]:not([disabled])')) ??
-				firstControl ??
-				contentEl
-			)?.focus();
+			const firstMenuItem =
+				role === 'menu' && !firstControl?.matches('input')
+					? contentEl?.querySelector<HTMLElement>('[role^="menuitem"]:not([disabled])')
+					: null;
+			(firstMenuItem ?? firstControl ?? contentEl)?.focus();
 		}
 	}
 
@@ -291,7 +373,12 @@
 		onOpenChange(true);
 	}
 
-	function closeDropdown(restoreFocus = !!contentEl?.contains(document.activeElement)) {
+	export const openWithFocus = () => openDropdown(true);
+
+	// Submenus can be portaled outside contentEl.
+	function closeDropdown(
+		restoreFocus = !!document.activeElement?.closest('[role="menu"], [data-dropdown]')
+	) {
 		if (!show) return;
 		show = false;
 		onOpenChange(false);
@@ -325,23 +412,29 @@
 		restoreFocusAfterClose();
 	}
 
-	function handleWindowClick(event: MouseEvent) {
-		if (!show || !closeOnOutsideClick || event.detail === 0) return;
+	function handleOutsideInteraction(event: MouseEvent) {
+		const isClick = event.type === 'click';
+		if (!show || !closeOnOutsideClick || (isClick && event.detail === 0)) return;
 		if (!(event.target instanceof Node)) return;
 		if (triggerEl?.contains(event.target)) return;
 		if (contentEl?.contains(event.target)) return;
 		// Submenus, listboxes and modals can be portaled outside contentEl.
 		const portaled =
 			event.target instanceof Element
-				? event.target.closest('[role="menu"], [role="listbox"], [aria-modal="true"]')
+				? event.target.closest(
+						'[role="menu"], [role="listbox"], [aria-modal="true"], [data-dropdown]'
+					)
 				: null;
 		if (portaled && !portaled.contains(triggerEl)) return;
-		event.preventDefault();
-		event.stopPropagation();
+		if (isClick) {
+			event.preventDefault();
+			event.stopPropagation();
+		}
 		closeDropdown(false);
 	}
 
 	function handleKeydown(event: KeyboardEvent) {
+		if (event.isComposing || event.keyCode === 229) return;
 		if (event.key === 'Escape' && show) {
 			closeDropdown();
 		}
@@ -391,18 +484,11 @@
 	});
 </script>
 
-<svelte:window
-	on:click|capture={handleWindowClick}
-	on:keydown={handleKeydown}
-	on:scroll|capture={positionContent}
-	on:resize={positionContent}
-/>
-
 <span
 	use:trigger={show}
 	style="display: contents; cursor: pointer;"
 	role={triggerControl ? undefined : 'button'}
-	aria-haspopup={triggerControl ? undefined : 'true'}
+	aria-haspopup={triggerControl ? undefined : role === 'dialog' ? 'dialog' : 'true'}
 	aria-expanded={triggerControl ? undefined : show}
 >
 	<slot />
@@ -413,8 +499,10 @@
 	<div
 		use:portal
 		bind:this={contentEl}
-		class="no-drag-region {contentClass}"
-		role="menu"
+		data-dropdown
+		class="no-drag-region {heightConstrained ? 'overflow-y-auto' : ''} {contentClass}"
+		{role}
+		aria-label={ariaLabel}
 		tabindex="-1"
 		style:max-height={resolvedMaxHeight}
 		style:overflow-y="auto"

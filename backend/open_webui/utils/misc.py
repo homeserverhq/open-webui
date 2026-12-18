@@ -5,17 +5,19 @@ import difflib
 import hashlib
 import ipaddress
 import logging
+import math
 import re
 import threading
 import time
 import uuid
+from collections import Counter
 from datetime import timedelta
+from email.message import Message
 from functools import lru_cache
 from pathlib import Path
 from typing import Callable, Optional, Sequence, Union
 
 import aiohttp
-import mimeparse
 from fastapi import HTTPException
 from open_webui.env import CHAT_STREAM_RESPONSE_CHUNK_MAX_BUFFER_SIZE
 from open_webui.utils.json_codec import JSONCodec
@@ -23,6 +25,8 @@ from open_webui.utils.tool_calling import prepare_tool_call
 
 log = logging.getLogger(__name__)
 SURROGATE_RE = re.compile('[\ud800-\udfff]')
+# Attachment references added by add_file_context, not typed by the user.
+FILE_CONTEXT_RE = re.compile(r'^<attached_files>\n.*?\n</attached_files>\n\n', re.DOTALL)
 MAX_DIFF_LINES = 5000
 
 
@@ -187,6 +191,11 @@ def is_host_blocked(host: Union[str, Sequence[str]], filter_list: list[str] | No
     return any(_host_matches_pattern(h, blocked) for h in hosts for blocked in block_list)
 
 
+def is_empty_reply(message: dict) -> bool:
+    """An assistant reply with nothing in it, such as a failed one. Requests leave these out."""
+    return message.get('role') == 'assistant' and not message.get('content') and not message.get('output')
+
+
 def get_message_list(messages_map, message_id):
     """
     Reconstructs a list of messages in order up to the specified message_id.
@@ -223,7 +232,7 @@ def get_message_list(messages_map, message_id):
 
 
 def get_messages_content(messages: list[dict]) -> str:
-    return '\n'.join([f'{message["role"].upper()}: {get_content_from_message(message)}' for message in messages])
+    return '\n'.join([f'{message["role"].upper()}: {get_content_from_message(message) or ""}' for message in messages])
 
 
 def get_last_user_message_item(messages: list[dict]) -> dict | None:
@@ -233,14 +242,20 @@ def get_last_user_message_item(messages: list[dict]) -> dict | None:
     return None
 
 
+def is_user_text_part(item: object) -> bool:
+    return (
+        isinstance(item, dict) and item.get('type') == 'text' and not FILE_CONTEXT_RE.fullmatch(item.get('text') or '')
+    )
+
+
 def get_content_from_message(message: dict) -> str | None:
     content = message.get('content')
     if isinstance(content, list):
         for item in content:
-            if isinstance(item, dict) and item.get('type') == 'text':
+            if is_user_text_part(item):
                 return item.get('text')
     elif content:
-        return content
+        return FILE_CONTEXT_RE.sub('', content)
 
     output_text = get_output_text(message.get('output'))
     return output_text or (content if isinstance(content, str) else None)
@@ -287,6 +302,27 @@ def get_paired_tool_call_ids(messages: list[dict]) -> list[set[str]]:
             paired_ids_by_message[block_index] = paired_ids
 
     return paired_ids_by_message
+
+
+def get_tool_results(messages: list[dict], name: str) -> list[str]:
+    """Everything the named tool returned in these messages, oldest first."""
+    call_ids = {
+        tool_call.get('id')
+        for message in messages
+        for tool_call in message.get('tool_calls') or []
+        if (tool_call.get('function') or {}).get('name') == name
+    }
+    return [
+        get_content_from_message(message) or ''
+        for message in messages
+        if message.get('role') == 'tool' and message.get('tool_call_id') in call_ids
+    ]
+
+
+def get_last_tool_result(messages: list[dict], name: str) -> str | None:
+    """What the named tool last returned in these messages, or None if it never did."""
+    results = get_tool_results(messages, name)
+    return results[-1] if results else None
 
 
 def reconcile_tool_pairs(messages: list[dict]) -> list[dict]:
@@ -455,6 +491,8 @@ def convert_output_to_messages(
               (for legacy providers that expect reasoning as tagged content).
             - ``'reasoning_content'``: set as ``reasoning_content`` top-level field
               (for llama.cpp, which routes it via the chat template).
+            - ``'reasoning'``: set as ``reasoning`` top-level field
+              (for vLLM and OpenRouter).
         flatten_tool_images: Move tool output images into a following user
             message for Chat Completions providers.
     """
@@ -465,39 +503,32 @@ def convert_output_to_messages(
     messages = []
     pending_tool_calls = []
     pending_content = []
-    pending_reasoning = []  # Only populated for top-level structured reasoning fields.
-    pending_reasoning_details = []
+    pending_reasoning = {}  # Reasoning fields for the next assistant message.
     pending_tool_image_urls = []
     pending_tool_outputs = []
 
     def flush_pending():
-        nonlocal pending_content, pending_tool_calls, pending_reasoning, pending_reasoning_details
-        if not pending_content and not pending_tool_calls and not pending_reasoning and not pending_reasoning_details:
+        nonlocal pending_content, pending_tool_calls, pending_reasoning
+        if not pending_content and not pending_tool_calls and not pending_reasoning:
             return
 
         message = {
             'role': 'assistant',
-            'content': '\n'.join(pending_content) if pending_content else '',
+            'content': '\n'.join(pending_content) if pending_content else (None if pending_tool_calls else ''),
             **({'tool_calls': pending_tool_calls} if pending_tool_calls else {}),
+            **pending_reasoning,
         }
 
-        if pending_reasoning:
-            if reasoning_format == 'thinking':
-                message['thinking'] = '\n'.join(pending_reasoning)
-            else:
-                message['reasoning_content'] = '\n'.join(pending_reasoning)
+        if reasoning_format in pending_reasoning:
+            message[reasoning_format] = '\n'.join(pending_reasoning[reasoning_format])
         elif pending_tool_calls and reasoning_format == 'reasoning_content':
             # DeepSeek rejects a tool call turn without reasoning_content.
             message['reasoning_content'] = ''
 
-        if pending_reasoning_details:
-            message['reasoning_details'] = pending_reasoning_details
-
         messages.append(message)
         pending_content = []
         pending_tool_calls = []
-        pending_reasoning = []
-        pending_reasoning_details = []
+        pending_reasoning = {}
 
     def flush_tool_images():
         nonlocal pending_tool_image_urls
@@ -606,6 +637,10 @@ def convert_output_to_messages(
             pending_tool_outputs.append(item)
 
         elif item_type == 'reasoning':
+            # Encrypted reasoning only helps the provider if it gets the item back whole.
+            if raw and item.get('encrypted_content'):
+                pending_reasoning.setdefault('reasoning_items', []).append(item)
+
             reasoning_details = item.get('reasoning_details') if raw else None
             if reasoning_details:
                 reasoning_details = reasoning_details if isinstance(reasoning_details, list) else [reasoning_details]
@@ -632,12 +667,12 @@ def convert_output_to_messages(
                     start_tag = item.get('start_tag', '<think>')
                     end_tag = item.get('end_tag', '</think>')
                     pending_content.append(f'{start_tag}{reasoning_text}{end_tag}')
-                elif reasoning_format in {'thinking', 'reasoning_content'}:
+                elif reasoning_format in {'thinking', 'reasoning_content', 'reasoning'}:
                     # Native providers: collect for their top-level reasoning field.
-                    pending_reasoning.append(reasoning_text)
+                    pending_reasoning.setdefault(reasoning_format, []).append(reasoning_text)
 
             if reasoning_details:
-                pending_reasoning_details.extend(reasoning_details)
+                pending_reasoning.setdefault('reasoning_details', []).extend(reasoning_details)
 
         elif item_type == 'open_webui:code_interpreter':
             # Always include code interpreter content so the LLM knows
@@ -686,11 +721,12 @@ def set_last_user_message_content(content: str, messages: list[dict]) -> list[di
         if message.get('role') == 'user':
             if isinstance(message.get('content'), list):
                 for item in message['content']:
-                    if item.get('type') == 'text':
+                    if is_user_text_part(item):
                         item['text'] = content
                         break
             else:
-                message['content'] = content
+                file_context_match = FILE_CONTEXT_RE.match(message.get('content') or '')
+                message['content'] = (file_context_match.group(0) if file_context_match else '') + content
             break
     return messages
 
@@ -716,6 +752,17 @@ def get_system_message(messages: list[dict]) -> dict | None:
     return None
 
 
+def get_system_prompt_from_message(message: dict) -> str:
+    content = message.get('content')
+    if isinstance(content, list):
+        return '\n'.join(
+            item['text']
+            for item in content
+            if isinstance(item, dict) and item.get('type') == 'text' and item.get('text')
+        )
+    return get_content_from_message(message) or ''
+
+
 def remove_system_message(messages: list[dict]) -> list[dict]:
     return [message for message in messages if message['role'] != 'system']
 
@@ -733,32 +780,52 @@ def merge_system_messages(messages: list[dict]) -> list[dict]:
     insert their own system message; this function consolidates
     them.
     """
-    system_contents: list[str] = []
+    system_blocks: list[dict] = []
     other_messages: list[dict] = []
 
     for message in messages:
         if message.get('role') == 'system':
-            content = get_content_from_message(message)
-            if content:
-                system_contents.append(content)
+            start = len(system_blocks)
+            content = message.get('content')
+            if isinstance(content, list):
+                system_blocks.extend(
+                    item
+                    for item in content
+                    if isinstance(item, dict) and item.get('type') == 'text' and item.get('text')
+                )
+            elif content := get_content_from_message(message):
+                system_blocks.append({'type': 'text', 'text': content})
+            if (
+                message.get('cache_control')
+                and len(system_blocks) > start
+                and not system_blocks[-1].get('cache_control')
+            ):
+                system_blocks[-1] = {**system_blocks[-1], 'cache_control': message['cache_control']}
         else:
             other_messages.append(message)
 
-    if not system_contents:
+    if not system_blocks:
         return other_messages
 
-    merged = {'role': 'system', 'content': '\n'.join(system_contents)}
+    merged = {'role': 'system', 'content': system_blocks}
+    # Prompt-cache markers only work on a content block, so keep the blocks when one is marked
+    if not any(block.get('cache_control') for block in system_blocks):
+        merged['content'] = get_system_prompt_from_message(merged)
     return [merged, *other_messages]
 
 
 def update_message_content(message: dict, content: str, append: bool = True) -> dict:
     if isinstance(message['content'], list):
-        for item in message['content']:
+        # Shallow copies of the message share these blocks
+        message['content'] = [dict(item) for item in message['content']]
+        items = reversed(message['content']) if append else message['content']
+        for item in items:
             if item['type'] == 'text':
                 if append:
                     item['text'] = f'{item["text"]}\n{content}'
                 else:
                     item['text'] = f'{content}\n{item["text"]}'
+                break
     else:
         if append:
             message['content'] = f'{message["content"]}\n{content}'
@@ -959,10 +1026,7 @@ def calculate_sha256_string(string):
 
 
 def validate_email_format(email: str) -> bool:
-    if email.endswith('@localhost'):
-        return True
-
-    return bool(re.match(r'[^@]+@[^@]+\.[^@]+', email))
+    return bool(re.fullmatch(r'[^@\s]+@(?:[^@\s.]+(?:\.[^@\s.]+)+|localhost)', email, re.IGNORECASE))
 
 
 def sanitize_filename(file_name):
@@ -981,8 +1045,8 @@ def sanitize_filename(file_name):
 def json_text_variants(value: str) -> list[str]:
     """Both spellings ``value`` can take inside a serialized JSON column, unquoted.
 
-    Encoders disagree on non-ASCII — stdlib escapes it to ``\\uXXXX``, orjson writes it
-    raw — so a LIKE against the stored text has to accept either. ASCII collapses to one.
+    Stored rows spell non-ASCII both ways — escaped to ``\\uXXXX`` or raw — so a LIKE
+    against the stored text has to accept either. ASCII collapses to one.
     """
     raw = JSONCodec.dumps(value, ensure_ascii=False)[1:-1]
     escaped = JSONCodec.dumps(value, ensure_ascii=True)[1:-1]
@@ -1292,9 +1356,22 @@ def throttle(interval: float = 10.0):
     return decorator
 
 
-def strict_match_mime_type(supported: list[str] | str, header: str) -> str | None:
+def _parse_mime_type(mime_type: str) -> tuple[str, str, dict] | None:
+    message = Message()
+    message['content-type'] = mime_type
+    (full_type, _), *params = message.get_params() or [('', '')]
+    main_type, _, subtype = full_type.lower().partition('/')
+    if not main_type or not subtype or '/' in subtype:
+        return None
+    return main_type, subtype, dict(params)
+
+
+def strict_match_mime_type(supported: list[str] | str, header: str | None) -> str | None:
     """
     Strictly match the mime type with the supported mime types.
+
+    A supported type matches when its type and subtype equal the header's or are '*',
+    and the header carries every parameter it names.
 
     :param supported: The supported mime types.
     :param header: The header to match.
@@ -1305,23 +1382,29 @@ def strict_match_mime_type(supported: list[str] | str, header: str) -> str | Non
         if isinstance(supported, str):
             supported = supported.split(',')
 
-        supported = [s for s in supported if s.strip() and '/' in s]
+        supported = [s.strip() for s in supported if s.strip() and '/' in s]
 
         if len(supported) == 0:
             # Default to common types if none are specified
             supported = ['audio/*', 'video/webm']
 
-        match = mimeparse.best_match(supported, header)
-        if not match:
+        parsed_header = _parse_mime_type(header or '')
+        if not parsed_header or '*' in parsed_header[:2]:
             return None
+        header_type, header_subtype, header_params = parsed_header
 
-        _, _, match_params = mimeparse.parse_mime_type(match)
-        _, _, header_params = mimeparse.parse_mime_type(header)
-        for k, v in match_params.items():
-            if header_params.get(k) != v:
-                return None
-
-        return match
+        for candidate in supported:
+            parsed_candidate = _parse_mime_type(candidate)
+            if not parsed_candidate:
+                continue
+            candidate_type, candidate_subtype, candidate_params = parsed_candidate
+            if (
+                candidate_type in (header_type, '*')
+                and candidate_subtype in (header_subtype, '*')
+                and candidate_params.items() <= header_params.items()
+            ):
+                return candidate
+        return None
     except Exception as e:
         log.exception(f'Failed to match mime type {header}: {e}')
         return None
@@ -1331,6 +1414,17 @@ def is_raster_image_content_type(content_type: str | None) -> bool:
     """Return True if the content type is an image that decodes as a bitmap; SVG is XML."""
     base_content_type = (content_type or '').split(';')[0].strip().lower()
     return base_content_type.startswith('image/') and base_content_type != 'image/svg+xml'
+
+
+def get_media_capability(content_type: str | None) -> str | None:
+    """Return the model capability that lets a file of this type be sent as is."""
+    base_content_type = (content_type or '').split(';')[0].strip().lower()
+    if base_content_type.startswith('audio/'):
+        return 'audio_input'
+    # Not every video type: .ts source files can arrive as video/mp2t.
+    if base_content_type in ('video/mp4', 'video/mpeg', 'video/quicktime', 'video/webm'):
+        return 'video_input'
+    return None
 
 
 def extract_urls(text: str) -> list[str]:
@@ -1426,3 +1520,39 @@ def unified_text_diff(old: str, new: str, fromfile: str, tofile: str) -> list[st
     if max(len(old_lines), len(new_lines)) > MAX_DIFF_LINES:
         raise HTTPException(status_code=413, detail=f'Diff is limited to {MAX_DIFF_LINES} lines per version')
     return list(difflib.unified_diff(old_lines, new_lines, fromfile=fromfile, tofile=tofile, lineterm=''))
+
+
+def bm25_scores(corpus: Sequence[Sequence[str]], query: Sequence[str]) -> list[float]:
+    """Score tokenized documents against a tokenized query with Okapi BM25."""
+    k1 = 1.5
+    b = 0.75
+    epsilon = 0.25
+
+    doc_lengths = [len(document) for document in corpus]
+    total_length = sum(doc_lengths)
+    if not total_length or not query:
+        return [0.0] * len(corpus)
+
+    corpus_size = len(corpus)
+    avg_doc_length = total_length / corpus_size
+    doc_term_counts = [Counter(document) for document in corpus]
+    term_doc_counts = Counter(term for counts in doc_term_counts for term in counts)
+    raw_idf = {
+        term: math.log(corpus_size - doc_count + 0.5) - math.log(doc_count + 0.5)
+        for term, doc_count in term_doc_counts.items()
+    }
+    floor_idf = epsilon * (sum(raw_idf.values()) / len(raw_idf))
+
+    length_norms = [k1 * (1 - b + b * length / avg_doc_length) for length in doc_lengths]
+    scores = [0.0] * corpus_size
+    for term in query:
+        idf = raw_idf.get(term)
+        if not idf:
+            continue
+        if idf < 0:
+            idf = floor_idf
+        for index, counts in enumerate(doc_term_counts):
+            freq = counts.get(term, 0)
+            if freq:
+                scores[index] += idf * (freq * (k1 + 1) / (freq + length_norms[index]))
+    return scores

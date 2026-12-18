@@ -3,10 +3,12 @@
 import time
 from typing import Annotated, Literal
 
+from fastapi import HTTPException, Request
 from open_webui.internal.db import Base
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import JSON, BigInteger, Column, Text, update
 from sqlalchemy.exc import IntegrityError
+from starlette.requests import ClientDisconnect
 
 
 class ViewModel(BaseModel):
@@ -15,16 +17,33 @@ class ViewModel(BaseModel):
 
 class PanelTab(ViewModel):
     id: str
-    kind: Literal['chat', 'comments', 'files', 'file', 'terminal', 'browser', 'desktop', 'side']
+    kind: Literal[
+        'chat', 'comments', 'files', 'file', 'git', 'terminal', 'browser', 'desktop', 'side', 'page', 'overview'
+    ]
     label: str
-    terminalId: str | None = None
+    href: str | None = None
+    machineId: str | None = None
     terminalNumber: int | None = None
     chatId: str | None = None
+    chatNumber: int | None = None
+    parentChatId: str | None = None
+    # Accept layouts from older clients; current clients normalize these on read.
     sideChatNumber: int | None = None
+    sideChat: bool | None = None
     path: str | None = None
     page: int | None = None
     sessionId: str | None = None
     directory: str | None = None
+
+    @model_validator(mode='before')
+    @classmethod
+    def _former_machine_key(cls, data):
+        # Saved views from before Terminals became Machines carry terminalId.
+        if isinstance(data, dict) and 'terminalId' in data:
+            data = {**data}
+            legacy = data.pop('terminalId')
+            data.setdefault('machineId', legacy)
+        return data
 
 
 class PanelGroup(ViewModel):
@@ -96,10 +115,49 @@ class PanelTabs(ViewModel):
             raise ValueError('Layout must contain every group exactly once')
 
 
+class FolderPage(ViewModel):
+    """What a folder's own page showed: its section and the directory browsed in Files."""
+
+    section: Literal['overview', 'files', 'chats', 'tasks', 'library', 'automations', 'knowledge']
+    directory: str | None = None
+
+    @model_validator(mode='before')
+    @classmethod
+    def _former_section(cls, data):
+        # Saved views and older clients use notes, which the library now holds.
+        if isinstance(data, dict) and data.get('section') == 'notes':
+            data = {**data, 'section': 'library'}
+        return data
+
+
 class ChatViewData(ViewModel):
     schemaVersion: Literal[1]
-    selectedTerminalId: str | None
+    selectedMachineId: str | None
     panels: PanelTabs
+    folderPage: FolderPage | None = None
+
+    @model_validator(mode='before')
+    @classmethod
+    def _former_machine_key(cls, data):
+        # Saved views and older clients use selectedTerminalId.
+        if isinstance(data, dict) and 'selectedTerminalId' in data:
+            data = {**data}
+            legacy = data.pop('selectedTerminalId')
+            data.setdefault('selectedMachineId', legacy)
+        return data
+
+
+async def read_bounded_view(request: Request) -> bytes:
+    """Bound the body before JSON/schema parsing, including chunked requests."""
+    body = bytearray()
+    try:
+        async for chunk in request.stream():
+            body.extend(chunk)
+            if len(body) > 1024 * 1024:
+                raise HTTPException(status_code=413, detail='View is too large')
+    except ClientDisconnect:
+        raise HTTPException(status_code=499)
+    return bytes(body)
 
 
 class ChatViewStateForm(ViewModel):

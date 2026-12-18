@@ -1,6 +1,18 @@
 <script lang="ts">
+	import { updateFolderChatLists } from '$lib/stores/folderStates';
+	import { closeChatTabs } from '$lib/stores/chatViewStates';
+	import { getPageContext, onTabLeave } from '$lib/utils/page';
+	import type { AppLayoutContext } from '$lib/types';
+	const { goto, url: pageUrl, tab: pageTab } = getPageContext();
+
 	import CommentButton from '$lib/components/comments/CommentButton.svelte';
-	import { commentSurface, contentHash, noteCommentText } from '$lib/components/comments/anchors';
+	import {
+		commentSelectionDraft,
+		commentSurface,
+		contentHash,
+		noteCommentText,
+		selectedComment
+	} from '$lib/components/comments/anchors';
 	import {
 		baseModels,
 		config,
@@ -11,25 +23,24 @@
 		socket,
 		user,
 		WEBUI_NAME,
-		pinnedNotes
+		folders
 	} from '$lib/stores';
 	import CommentsPanel, {
 		type CommentsRequest
 	} from '$lib/components/comments/CommentsPanel.svelte';
-	import XMark from '$lib/components/icons/XMark.svelte';
+	import Dropdown from '$lib/components/common/Dropdown.svelte';
+	import ChevronUp from '$lib/components/icons/ChevronUp.svelte';
 	import { getContext, onDestroy, onMount, tick } from 'svelte';
 	import { v4 as uuidv4 } from 'uuid';
 	import fileSaver from 'file-saver';
 	const { saveAs } = fileSaver;
 
 	const i18n = getContext<typeof import('$lib/i18n').default>('i18n');
+	const appLayout = getContext<AppLayoutContext | undefined>('appLayout');
 
-	import { marked } from 'marked';
 	import { toast } from 'svelte-sonner';
-	import { equalEditorJSON } from '$lib/utils/editorJson';
 
-	import { goto, onNavigate, replaceState } from '$app/navigation';
-	import { page } from '$app/stores';
+	import { onNavigate } from '$app/navigation';
 
 	import dayjs from '$lib/dayjs';
 	import calendar from 'dayjs/plugin/calendar';
@@ -51,9 +62,14 @@
 	import { uploadFile } from '$lib/apis/files';
 	import { generateOpenAIChatCompletion } from '$lib/apis/openai';
 
+	import { getNoteContentExtensions } from './extensions';
 	import { contentFiles, downloadNote } from './utils';
 	import NoteTabs from './NoteTabs.svelte';
 	import ChevronDown from '../icons/ChevronDown.svelte';
+	import ChevronLeft from '../icons/ChevronLeft.svelte';
+	import ChevronRight from '../icons/ChevronRight.svelte';
+	import FolderIcon from '../icons/Folder.svelte';
+	import Emoji from '$lib/components/common/Emoji.svelte';
 	import type { NotePage, NotePageOperation } from '$lib/apis/notes';
 
 	import Chat from '$lib/components/chat/Chat.svelte';
@@ -65,43 +81,56 @@
 		deleteNoteById,
 		createNoteChatById,
 		getNoteById,
-		getNoteChatById,
 		getNoteChatsById,
 		updateNoteById,
+		updateNoteFolderIdById,
 		updateNotePages,
 		updateNoteAccessGrants,
-		toggleNotePinnedStatusById,
-		getPinnedNoteList
+		getNoteGraph,
+		getNoteTags,
+		type NoteGraph
 	} from '$lib/apis/notes';
 	import { deleteChatById } from '$lib/apis/chats';
+	import { refreshFolderChatLists } from '$lib/stores/chatList';
+	import { isPinned, pins, refreshPins, togglePin } from '$lib/stores/pins';
 
 	import RichTextInput from '../common/RichTextInput.svelte';
+	import { NoteLinkSuggestion } from '../common/RichTextInput/NoteLink';
+	import Hashtag from '../common/RichTextInput/Hashtag';
+	import SuggestionList from '../common/RichTextInput/SuggestionList.svelte';
+	import { getSuggestionRenderer } from '../common/RichTextInput/suggestions';
+	import { createNoteDirectory, noteHref, pageBlocks, pageTitle, type NoteTarget } from './links';
+	import { noteMarkdownToHtml } from './markdown';
+	import { DOMParser as PMDOMParser, DOMSerializer, Node as PMNode } from 'prosemirror-model';
+	import NoteSidePanel from './NoteSidePanel.svelte';
+	import NoteProperties, { type NoteProperty } from './NoteProperties.svelte';
+	import NotePalette, { type NoteCommand } from './NotePalette.svelte';
+	import NoteHistory from './NoteHistory.svelte';
+	import NoteLinkPreview from './NoteLinkPreview.svelte';
 	import { fileUploadsKey } from '../common/RichTextInput/FileAttachment';
 	import Spinner from '../common/Spinner.svelte';
-	import Mic from '../icons/Mic.svelte';
-	import VoiceRecording from '../chat/MessageInput/VoiceRecording.svelte';
 	import DeleteConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
 
-	import AccessButton from '../common/AccessButton.svelte';
 	import ChatParticipants from '../common/ChatParticipants.svelte';
 
 	import FilesOverlay from '../chat/MessageInput/FilesOverlay.svelte';
-	import RecordMenu from './RecordMenu.svelte';
 	import NoteMenu from './Notes/NoteMenu.svelte';
 	import EllipsisHorizontal from '../icons/EllipsisHorizontal.svelte';
 	import Sparkles from '../icons/Sparkles.svelte';
+	import Spark from '../icons/Spark.svelte';
 	import Tooltip from '../common/Tooltip.svelte';
 	import ArrowUturnLeft from '../icons/ArrowUturnLeft.svelte';
 	import ArrowUturnRight from '../icons/ArrowUturnRight.svelte';
 	import Sidebar from '../icons/Sidebar.svelte';
-	import ChatBubbleOval from '../icons/ChatBubbleOval.svelte';
 
 	export let id: null | string = null;
+	let noteRoot: HTMLDivElement;
+	let noteContent: HTMLDivElement;
 
 	let editor = null;
 	let revealedSearch = '';
-	$: if (editor && note?.id === id && $page.url.searchParams.get('search')) {
-		const query = $page.url.searchParams.get('search')!.trim().toLowerCase();
+	$: if (editor && note?.id === id && $pageUrl.searchParams.get('search')) {
+		const query = $pageUrl.searchParams.get('search')!.trim().toLowerCase();
 		const key = `${id}:${activePageId}:${query}`;
 		if (query && revealedSearch !== key) {
 			revealedSearch = key;
@@ -123,6 +152,12 @@
 		}
 	}
 	let autoFormat = true;
+	$: noteFolder = note?.folder_id
+		? ($folders as { id: string; name: string; meta?: { icon?: string | null } }[]).find(
+				(folder) => folder.id === note.folder_id
+			)
+		: null;
+	$: folderName = noteFolder?.name;
 	let note = null;
 	let activePageId = '';
 	let activePage: NotePage;
@@ -135,6 +170,16 @@
 	}
 	const pendingFileUploads = new Set<Promise<any>>();
 	let previousPage: NotePage | null = null;
+
+	// Source mode edits the page's Markdown; the hidden editor follows it.
+	let showSource = false;
+	let sourceText = '';
+	let sourceShown = false;
+	$: (id, activePageId, (showSource = false));
+	$: if (showSource !== sourceShown) {
+		sourceShown = showSource;
+		if (showSource) sourceText = activePage?.content?.md ?? '';
+	}
 	let loadGeneration = 0;
 	let pageScroll: Record<string, number> = {};
 	$: activePage = note?.data?.pages?.find((p) => p.id === activePageId);
@@ -173,35 +218,34 @@
 	};
 	$: if (
 		note?.id === id &&
-		$page.url.searchParams.get('page') &&
-		$page.url.searchParams.get('page') !== activePageId
+		$pageUrl.searchParams.get('page') &&
+		$pageUrl.searchParams.get('page') !== activePageId
 	) {
-		activatePage($page.url.searchParams.get('page'));
+		activatePage($pageUrl.searchParams.get('page'));
 	}
 
 	function activatePage(requested: string) {
 		const target = note?.data?.pages?.find((p) => p.id === requested);
 		if (!target || target.id === activePageId) return;
-		const body = document.getElementById('note-content-container');
+		const body = noteContent;
 		if (body && activePageId) pageScroll[activePageId] = body.scrollTop;
 		cursorTarget = null;
 		activePageId = target.id;
 		selectedContent = null;
-		versionIdx = null;
 		revealedSearch = '';
 		localStorage.setItem(`note-page:${$user?.id}:${id}`, target.id);
 		tick().then(() => {
-			const container = document.getElementById('note-content-container');
+			const container = noteContent;
 			if (container) container.scrollTop = pageScroll[target.id] ?? 0;
-			document
-				.getElementById(`note-page-tab-${target.id}`)
+			noteRoot
+				?.querySelector(`[id="note-page-tab-${target.id}"]`)
 				?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 		});
 	}
 
 	async function flushActivePage() {
 		while (pendingFileUploads.size) await Promise.all([...pendingFileUploads]);
-		if (note?.write_access && versionIdx === null && inputElement) await inputElement.flush();
+		if (note?.write_access && inputElement) await inputElement.flush();
 		if (debounceTimeout || titleInputFocused) {
 			if (debounceTimeout) clearTimeout(debounceTimeout);
 			debounceTimeout = null;
@@ -211,7 +255,7 @@
 
 	async function selectPage(pageId: string) {
 		if (pageBusy || pageId === activePageId) return;
-		const url = new URL($page.url);
+		const url = new URL($pageUrl);
 		url.searchParams.set('page', pageId);
 		try {
 			pageBusy = true;
@@ -224,8 +268,407 @@
 		}
 	}
 
+	// Links, embeds and tags. Titles come from the directory, so a renamed page shows its new name.
+	const directory = createNoteDirectory();
+	$: if (note) directory.set(note);
+
+	/** Opens a target in a tab of the app, as Tasks and chat's note links do. */
+	async function openInTab(target: NoteTarget) {
+		const href = noteHref(target);
+		await flushActivePage();
+		if (appLayout?.openPageTab)
+			appLayout.openPageTab({ href, label: directory.title(target, note?.id) || '' });
+		else await goto(href);
+	}
+
+	/** A page of this note opens in place; another note, or Cmd/Ctrl-click, opens in a tab of the app. */
+	async function openTarget(target: NoteTarget, event?: MouseEvent | KeyboardEvent) {
+		if (target.noteId !== note?.id || (event && (event.metaKey || event.ctrlKey))) {
+			await openInTab(target);
+			return;
+		}
+		const pageId = target.pageId ?? note.data.pages[0].id;
+		if (!note.data.pages.some((p) => p.id === pageId)) {
+			toast.info($i18n.t('This page no longer exists'));
+			return;
+		}
+		await selectPage(pageId);
+		if (target.blockId) {
+			await tick();
+			revealBlock(target.blockId);
+		}
+	}
+
+	function revealBlock(blockId: string) {
+		const element = noteContent?.querySelector<HTMLElement>(`[data-id="${CSS.escape(blockId)}"]`);
+		if (!element) return;
+		element.scrollIntoView({ block: 'center' });
+		if (editor) {
+			const pos = editor.view.posAtDOM(element, 0);
+			editor.commands.setTextSelection(pos);
+		}
+	}
+	let revealedBlock = '';
+	$: if (
+		editor &&
+		note?.id === id &&
+		$pageUrl.hash &&
+		revealedBlock !== `${activePageId}${$pageUrl.hash}`
+	) {
+		revealedBlock = `${activePageId}${$pageUrl.hash}`;
+		tick().then(() => revealBlock(decodeURIComponent($pageUrl.hash.slice(1))));
+	}
+
+	let previewTarget: { target: NoteTarget; element: HTMLElement } | null = null;
+
+	let graph: NoteGraph | null = null;
+	let graphRequest: Promise<NoteGraph | null> | null = null;
+	/** All readable pages and links, cached for the `[[` picker; `fresh` refetches it. */
+	const loadGraph = (fresh = false) =>
+		(graphRequest =
+			(!fresh && graphRequest) ||
+			getNoteGraph(localStorage.token)
+				.then((result) => (graph = result))
+				.catch(() => null));
+
+	const titleMatches = (values: (string | null | undefined)[], query: string) =>
+		values.some((value) => value?.toLowerCase().includes(query));
+
+	/**
+	 * Items for the `[[` picker, in Obsidian's syntax: `[[Note`, `/` for a page (as a path,
+	 * since pages nest under a note like files in a folder), `#` for a heading, `#^` for a block,
+	 * and `|alias` for the link text. `[[/` and `[[#` start from the open note and page.
+	 */
+	async function linkItems(query: string) {
+		// Closing brackets typed by hand are part of the query until the link is made.
+		const [rest, label = null] = query.replace(/\]+$/, '').split('|');
+		const hash = rest.indexOf('#');
+		const path = (hash === -1 ? rest : rest.slice(0, hash)).trim().toLowerCase();
+		const anchor =
+			hash === -1
+				? null
+				: rest
+						.slice(hash + 1)
+						.trim()
+						.toLowerCase();
+
+		// The open note from the editor, so new pages and renames show before the graph reloads.
+		const current = {
+			id: note.id,
+			title: note.title,
+			aliases: (note.meta?.properties?.aliases?.value ?? []) as string[],
+			pages: note.data.pages.map((page) => ({
+				id: page.id,
+				title: pageTitle(note, page),
+				parent_id: page.parent_id
+			}))
+		};
+		const notes = [
+			current,
+			...((await loadGraph())?.notes ?? []).filter((other) => other.id !== note.id)
+		];
+		const names = (other: (typeof notes)[number]) =>
+			[other.title || $i18n.t('Untitled'), ...(other.aliases ?? [])].map((name) =>
+				name.toLowerCase()
+			);
+
+		if (!path.includes('/') && anchor === null)
+			return notes
+				.filter((other) => names(other).some((name) => name.includes(path)))
+				.map((other) => ({
+					target: { noteId: other.id, pageId: null },
+					title: other.title || $i18n.t('Untitled'),
+					detail: other.id === note.id ? $i18n.t('This note') : '',
+					label
+				}));
+
+		// The note is the longest title the path starts with, so titles may contain "/" too.
+		let target: (typeof notes)[number] | undefined = current;
+		let pagePath: string | null = null;
+		if (path.startsWith('/')) pagePath = path.slice(1);
+		else if (path) {
+			const matches = notes
+				.flatMap((other) =>
+					names(other)
+						.filter((name) => path === name || path.startsWith(`${name}/`))
+						.map((name) => ({ other, name }))
+				)
+				.sort((a, b) => b.name.length - a.name.length);
+			target = matches[0]?.other;
+			if (target && path !== matches[0].name) pagePath = path.slice(matches[0].name.length + 1);
+		}
+		if (!target) return [];
+		const chosen = target;
+		// Page paths as typed: "Parent/Child".
+		const titles = new Map(
+			chosen.pages.map((page, index) => [
+				page.id,
+				index === 0 ? chosen.title || $i18n.t('Untitled') : page.title
+			])
+		);
+		const pathOf = (page: (typeof chosen.pages)[number]): string => {
+			const parent = chosen.pages.find((p) => p.id === page.parent_id);
+			return parent ? `${pathOf(parent)}/${titles.get(page.id)}` : titles.get(page.id)!;
+		};
+		const pages = chosen.pages.map((page) => ({
+			id: page.id,
+			title: titles.get(page.id)!,
+			path: pathOf(page)
+		}));
+
+		if (anchor === null)
+			return pages
+				.filter((page) => page.path.toLowerCase().includes(pagePath ?? ''))
+				.map((page) => ({
+					target: { noteId: chosen.id, pageId: page.id },
+					title: page.path,
+					detail: chosen.title,
+					label
+				}));
+
+		// `[[#` is the open page; `[[Note#` searches all the note's pages; `[[Note/Page#` one page.
+		const scope =
+			pagePath !== null
+				? pages.filter((page) => page.path.toLowerCase() === pagePath)
+				: path
+					? pages
+					: pages.filter((page) => page.id === activePageId);
+		await directory.load(chosen.id);
+		const loaded = directory.get(chosen.id);
+		const blocks = anchor.startsWith('^');
+		const search = blocks ? anchor.slice(1) : anchor;
+		return scope.flatMap((page) =>
+			pageBlocks(loaded?.data.pages.find((p) => p.id === page.id)?.content?.json)
+				.filter((block) => (blocks ? block.type !== 'heading' : block.type === 'heading'))
+				.filter((block) => block.text.toLowerCase().includes(search))
+				.map((block) => ({
+					target: { noteId: chosen.id, pageId: page.id, blockId: block.id },
+					title: block.text,
+					detail: blocks ? page.title : `H${block.level} · ${page.title}`,
+					label
+				}))
+		);
+	}
+
+	let tagList: { id: string; name: string }[] | null = null;
+	async function tagItems(query: string) {
+		tagList ??= await getNoteTags(localStorage.token).catch(() => []);
+		const search = query.toLowerCase();
+		return (tagList ?? [])
+			.filter((tag) => tag.name.toLowerCase().includes(search) && tag.name.toLowerCase() !== search)
+			.map((tag) => ({ title: `#${tag.name}`, name: tag.name }));
+	}
+
+	const noteExtensions = [
+		...getNoteContentExtensions({
+			directory,
+			currentNoteId: () => note?.id ?? '',
+			i18n,
+			onOpen: openTarget,
+			onPreview: (target, element) => (previewTarget = { target, element })
+		}),
+		NoteLinkSuggestion.configure({
+			render: getSuggestionRenderer(SuggestionList, { i18n, load: linkItems })
+		}),
+		Hashtag.configure({
+			onOpen: async (tag) => {
+				await flushActivePage();
+				await goto(`/notes?query=${encodeURIComponent(`tag:${tag}`)}`);
+			},
+			render: getSuggestionRenderer(SuggestionList, { i18n, load: tagItems })
+		})
+	];
+
+	// The Pages panel also shows the open page's outline, links and local graph.
+	let panelView: 'pages' | 'outline' | 'links' = 'pages';
+	let showPalette = false;
+	let paletteMode: 'switch' | 'commands' = 'switch';
+	let showHistory = false;
+	let propertiesElement: NoteProperties;
+
+	/** Saves changed properties; the server merges them by name. */
+	async function saveProperties(changes: Record<string, NoteProperty | null>) {
+		const merged = { ...(note.meta?.properties ?? {}), ...changes };
+		note.meta = {
+			...(note.meta ?? {}),
+			properties: Object.fromEntries(Object.entries(merged).filter(([, value]) => value !== null))
+		};
+		await updateNoteById(localStorage.token, id, { meta: { properties: changes } }).catch((error) =>
+			toast.error(String(error))
+		);
+	}
+
+	async function addProperty() {
+		if (activePageId !== note.data.pages[0].id) await selectPage(note.data.pages[0].id);
+		await tick();
+		propertiesElement?.add();
+	}
+
+	function openSidePanel(view: typeof panelView) {
+		panelView = view;
+		showNoteTabs = true;
+	}
+
+	/** A new page with editor content, beside the open one; returns its id. */
+	async function createPageWithContent(title: string, json: any) {
+		const pageId = await pageAction(
+			{ action: 'create', title, parent_id: activePage?.parent_id ?? null },
+			{ stay: true }
+		);
+		if (!pageId || pageId === activePageId) return null;
+		await savePageContent(pageId, json);
+		return pageId;
+	}
+
+	async function savePageContent(pageId: string, json: any) {
+		const doc = PMNode.fromJSON(editor.schema, json);
+		const container = document.createElement('div');
+		container.append(DOMSerializer.fromSchema(editor.schema).serializeFragment(doc.content));
+		const html = container.innerHTML;
+		const saved = await updateNoteById(localStorage.token, id, {
+			data: { content: { json, html, md: inputElement.htmlToMarkdown(html) } },
+			page_id: pageId
+		});
+		if (saved) mergePages(saved.data.pages, saved.data.pages_revision);
+	}
+
+	/** Obsidian's "Extract current selection": the selection becomes a new page and a link to it. */
+	async function extractSelection() {
+		if (!editor || editor.state.selection.empty || !note.write_access) return;
+		const { from, to } = editor.state.selection;
+		const slice = editor.state.doc.slice(from, to);
+		const blocks = slice.content.firstChild?.isInline
+			? [editor.schema.nodes.paragraph.create(null, slice.content).toJSON()]
+			: slice.content.toJSON();
+		const title =
+			editor.state.doc.textBetween(from, to, '\n').trim().split('\n')[0] || $i18n.t('Untitled');
+		try {
+			const pageId = await createPageWithContent(title, { type: 'doc', content: blocks });
+			if (pageId)
+				editor
+					.chain()
+					.focus()
+					.insertContentAt(
+						{ from, to },
+						{ type: 'noteLink', attrs: { noteId: note.id, pageId, title } }
+					)
+					.run();
+		} catch (error) {
+			toast.error(String(error));
+		}
+	}
+
+	/** Obsidian's "Merge current file with another": this page goes to the end of the target, then is deleted. */
+	async function mergeInto(targetId: string) {
+		const target = note.data.pages.find((p) => p.id === targetId);
+		if (!target || !editor || !note.write_access) return;
+		try {
+			await flushActivePage();
+			let targetJson = target.content.json;
+			if (!targetJson) {
+				// A page written as Markdown elsewhere has no editor JSON yet: parse it like the editor would.
+				const element = document.createElement('div');
+				element.innerHTML = target.content.html || noteMarkdownToHtml(target.content.md ?? '');
+				targetJson = PMDOMParser.fromSchema(editor.schema).parse(element).toJSON();
+			}
+			const json = {
+				type: 'doc',
+				content: [...(targetJson.content ?? []), ...(editor.getJSON().content ?? [])]
+			};
+			await savePageContent(targetId, json);
+			await pageAction({ action: 'delete', page_id: activePageId });
+			await selectPage(targetId);
+		} catch (error) {
+			toast.error(String(error));
+		}
+	}
+
+	$: paletteCommands = note
+		? ([
+				{ id: 'switch', title: $i18n.t('Open page...'), run: () => openPalette('switch') },
+				{ id: 'outline', title: $i18n.t('Show outline'), run: () => openSidePanel('outline') },
+				{ id: 'links', title: $i18n.t('Show backlinks'), run: () => openSidePanel('links') },
+				{ id: 'history', title: $i18n.t('Show version history'), run: () => (showHistory = true) },
+				{
+					id: 'copy-link',
+					title: $i18n.t('Copy link to page'),
+					run: async () => {
+						await copyToClipboard(
+							`${window.location.origin}${noteHref({ noteId: note.id, pageId: activePageId })}`
+						);
+						toast.success($i18n.t('Copied link to clipboard'));
+					}
+				},
+				...(note.write_access
+					? [
+							{ id: 'property', title: $i18n.t('Add property'), run: addProperty },
+							{
+								id: 'extract',
+								title: $i18n.t('Extract selection to new page'),
+								run: extractSelection
+							},
+							{
+								id: 'callout',
+								title: $i18n.t('Insert callout'),
+								run: () => editor?.chain().focus().wrapIn('callout').run()
+							},
+							{
+								id: 'math',
+								title: $i18n.t('Insert math block'),
+								run: () => editor?.chain().focus().insertContent({ type: 'mathBlock' }).run()
+							},
+							{
+								id: 'footnote',
+								title: $i18n.t('Insert footnote'),
+								run: () => {
+									let count = 0;
+									editor?.state.doc.descendants((node) => {
+										if (node.type.name === 'footnoteDefinition') count++;
+									});
+									const label = String(count + 1);
+									editor
+										?.chain()
+										.focus()
+										.insertContent({ type: 'footnoteReference', attrs: { label } })
+										.insertContentAt(editor.state.doc.content.size, {
+											type: 'footnoteDefinition',
+											attrs: { label }
+										})
+										.run();
+								}
+							},
+							...note.data.pages
+								.filter((page) => page.id !== activePageId)
+								.map((page) => ({
+									id: `merge:${page.id}`,
+									title: $i18n.t('Merge this page into: {{title}}', {
+										title: pageTitle(note, page)
+									}),
+									run: () => mergeInto(page.id)
+								}))
+						]
+					: [])
+			] as NoteCommand[])
+		: [];
+
+	function openPalette(mode: 'switch' | 'commands') {
+		paletteMode = mode;
+		showPalette = true;
+	}
+
+	const paletteShortcut = (event: KeyboardEvent) => {
+		if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
+		const key = event.key.toLowerCase();
+		if (key !== 'o' && key !== 'p') return;
+		if (!noteRoot?.isConnected || noteRoot.offsetParent === null) return;
+		event.preventDefault();
+		openPalette(key === 'o' ? 'switch' : 'commands');
+	};
+
+	/** Applies a page operation and opens the resulting page, unless `stay` keeps the current one. */
 	async function pageAction(
-		operation: Omit<NotePageOperation, 'revision'>
+		operation: Omit<NotePageOperation, 'revision'>,
+		{ stay = false } = {}
 	): Promise<string | null> {
 		if (pageBusy) return null;
 		pageBusy = true;
@@ -245,13 +688,14 @@
 				revision: note.data.pages_revision
 			});
 			mergePages(saved.data.pages, saved.data.pages_revision);
+			if (stay && saved.data.pages.some((p) => p.id === activePageId)) return newId ?? activePageId;
 			const target =
 				newId ??
 				(saved.data.pages.some((p) => p.id === activePageId)
 					? activePageId
 					: saved.data.pages[Math.min(activeIndex, saved.data.pages.length - 1)].id);
 			activatePage(target);
-			const url = new URL($page.url);
+			const url = new URL($pageUrl);
 			url.searchParams.set('page', target);
 			// The old page was flushed above; the new editor is still initializing.
 			await goto(url.pathname + url.search, {
@@ -304,16 +748,16 @@
 						parent_id: remote.parent_id
 					};
 				if (remote.id === activePageId && note.write_access)
-					return { ...remote, content: local.content, versions: local.versions };
+					return { ...remote, content: local.content };
 			}
 			return remote;
 		});
 		note.data.pages_revision = revision;
 		if (!note.data.pages.some((p) => p.id === activePageId)) {
 			activatePage(note.data.pages[Math.max(0, Math.min(oldIndex, note.data.pages.length - 1))].id);
-			const url = new URL($page.url);
+			const url = new URL($pageUrl);
 			url.searchParams.set('page', activePageId);
-			replaceState(url, $page.state);
+			void goto(url, { replaceState: true, noScroll: true, keepFocus: true });
 		}
 	}
 
@@ -334,43 +778,57 @@
 		charCount = editor.storage.characterCount.characters();
 	}
 
-	let versionIdx = null;
 	let selectedModelId = null;
 
-	let recording = false;
-	let displayMediaRecord = false;
-
-	let showNoteChat = false;
 	$: commentsEnabled = !!($config?.features?.enable_comments && $user && note?.id);
 	let currentNoteComments: CommentsRequest | null = null;
 	let linkedComment = '';
-	$: if (commentsEnabled && note?.id === $page.params.id && $page.url.href !== linkedComment) {
-		linkedComment = $page.url.href;
-		const comment_id = $page.url.searchParams.get('comment');
+	$: if (commentsEnabled && note?.id === id && $pageUrl.href !== linkedComment) {
+		linkedComment = $pageUrl.href;
+		const comment_id = $pageUrl.searchParams.get('comment');
 		if (comment_id)
 			currentNoteComments = { resource_type: 'note', resource_id: note.id, comment_id };
 	}
 	$: if (currentNoteComments && (!commentsEnabled || currentNoteComments.resource_id !== note?.id))
 		currentNoteComments = null;
-	onMount(() => {
-		const close = (event: KeyboardEvent) => {
-			if (event.key === 'Escape' && currentNoteComments) closeNotePanel();
-		};
-		document.addEventListener('keydown', close);
-		return () => {
-			document.removeEventListener('keydown', close);
-		};
-	});
-	let noteCommentCount = 0;
-	$: if (currentNoteComments) showNoteChat = true;
-	const closeNotePanel = async () => {
-		currentNoteComments = null;
-		showNoteChat = false;
-
-		await tick();
-		if (document.activeElement === document.body) noteChatButtonElement?.focus();
+	// Editable notes comment from the formatting toolbar instead of the floating selection button.
+	$: selectionCommentsEnabled = commentsEnabled && !!note?.write_access;
+	const commentOnSelection = async () => {
+		const selected = selectedComment();
+		if (!selected) {
+			currentNoteComments = { resource_type: 'note', resource_id: note.id };
+			return;
+		}
+		try {
+			await selected.options.prepare?.();
+		} catch (e) {
+			toast.error(e instanceof Error ? e.message : String(e));
+			return;
+		}
+		commentSelectionDraft.set(selected);
+		window.getSelection()?.removeAllRanges();
 	};
 	let noteChatId = null;
+	let noteChatExpanded = false;
+	let noteChatExpandButtonElement: HTMLButtonElement;
+	let noteChatMessageInput = null;
+	// Folded to a pill until hovered or used; a draft or open conversation keeps it out.
+	let noteChatPrompt = '';
+	let noteChatHovered = false;
+	let noteChatEngaged = false;
+	$: noteChatOpen =
+		noteChatExpanded || noteChatHovered || noteChatEngaged || noteChatPrompt.trim() !== '';
+	// The chat composer records audio; in a note chat it lands in the note instead of the message.
+	$: noteAudioHandler = note?.write_access ? (file: File) => inputFileHandler(file) : null;
+	// Opening a note lands in its body; the docked chat composer no longer takes focus.
+	let focusedNoteId = '';
+	const focusOpenedNote = (instance) => {
+		if (!instance || instance.isDestroyed || !note?.id || note.id === focusedNoteId) return;
+		focusedNoteId = note.id;
+		if (note.write_access && !$mobile && document.activeElement === document.body)
+			instance.view.focus();
+	};
+	let noteChatNoteId = '';
 	let noteChatLoading = false;
 	let noteChats = [];
 	let noteChatDraftKey = '';
@@ -395,7 +853,6 @@
 	let titleInputFocused = false;
 	let titleGenerating = false;
 	let titleInputElement: HTMLInputElement;
-	let noteChatButtonElement: HTMLButtonElement;
 	let pagesToggleElement: HTMLButtonElement;
 
 	let dragged = false;
@@ -406,7 +863,7 @@
 	// Computed HTML for editor: fall back to markdown if HTML is missing
 	$: editorHtml =
 		activePage?.content?.html ||
-		(activePage?.content?.md ? marked.parse(activePage.content.md) : '');
+		(activePage?.content?.md ? noteMarkdownToHtml(activePage.content.md) : '');
 
 	const init = async () => {
 		const generation = ++loadGeneration;
@@ -426,7 +883,7 @@
 			savedCommentHashes = Object.fromEntries(
 				res.data.pages.map((p: NotePage) => [p.id, contentHash(noteCommentText(p.content))])
 			);
-			const requested = $page.url.searchParams.get('page');
+			const requested = $pageUrl.searchParams.get('page');
 			const remembered = localStorage.getItem(`note-page:${$user?.id}:${id}`);
 			activePageId = '';
 			activatePage(
@@ -438,10 +895,8 @@
 				note.access_grants = [];
 			}
 
-			$socket?.off('events:note', noteEventHandler);
-			$socket?.on('events:note', noteEventHandler);
-			$socket?.off('note:presence', presenceEventHandler);
-			$socket?.on('note:presence', presenceEventHandler);
+			$socket?.off('events', noteEventHandler);
+			$socket?.on('events', noteEventHandler);
 			$socket?.off('disconnect', clearPresence);
 			$socket?.on('disconnect', clearPresence);
 			$socket?.off('connect', joinNote);
@@ -453,6 +908,19 @@
 		}
 
 		loading = false;
+	};
+
+	const moveHandler = async (folderId: string | null) => {
+		const previous = note.folder_id;
+		const res = await updateNoteFolderIdById(localStorage.token, id, folderId).catch((e) => {
+			toast.error(`${e}`);
+			return null;
+		});
+		if (!res) return;
+
+		note.folder_id = folderId;
+		toast.success($i18n.t('Note moved successfully'));
+		for (const moved of [previous, folderId]) if (moved) void refreshFolderChatLists(moved);
 	};
 
 	let debounceTimeout: NodeJS.Timeout | null = null;
@@ -467,7 +935,7 @@
 		});
 
 		if (res) {
-			pinnedNotes.set(await getPinnedNoteList(localStorage.token).catch(() => []));
+			await refreshPins(localStorage.token);
 		}
 	};
 
@@ -482,7 +950,7 @@
 		}, 200);
 	};
 
-	onNavigate(async () => {
+	const flushBeforeLeave = async () => {
 		if (!note || !inputElement || loading || pageBusy) return;
 		try {
 			await flushActivePage();
@@ -490,29 +958,12 @@
 			toast.error(String(error));
 			throw error;
 		}
-	});
+	};
+	onNavigate(flushBeforeLeave);
+	onTabLeave(flushBeforeLeave);
 
 	$: if (id) {
 		init();
-	}
-
-	function areContentsEqual(a, b) {
-		return equalEditorJSON(a, b);
-	}
-
-	function insertNoteVersion(note) {
-		const current = {
-			json: activePage.content.json,
-			html: activePage.content.html,
-			md: activePage.content.md
-		};
-		const lastVersion = activePage.versions?.at(-1);
-
-		if (!lastVersion || !areContentsEqual(lastVersion, current)) {
-			activePage.versions = (activePage.versions ?? []).concat(current);
-			return true;
-		}
-		return false;
 	}
 
 	const generateTitleHandler = async () => {
@@ -590,61 +1041,6 @@ ${content}
 		changeDebounceHandler();
 	};
 
-	function setContentByVersion(versionIdx) {
-		if (!activePage.versions?.length) return;
-		let idx = versionIdx;
-
-		if (idx === null) idx = activePage.versions.length - 1; // latest
-		const v = activePage.versions[idx];
-
-		activePage.content.json = v.json;
-		activePage.content.html = v.html;
-		activePage.content.md = v.md;
-
-		if (versionIdx === null) {
-			const lastVersion = activePage.versions.at(-1);
-			const currentContent = activePage.content;
-
-			if (areContentsEqual(lastVersion, currentContent)) {
-				// remove the last version
-				activePage.versions = activePage.versions.slice(0, -1);
-			}
-		}
-	}
-
-	// Navigation
-	function versionNavigateHandler(direction) {
-		if (!activePage.versions || activePage.versions.length === 0) return;
-
-		if (versionIdx === null) {
-			// Get latest snapshots
-			const lastVersion = activePage.versions.at(-1);
-			const currentContent = activePage.content;
-
-			if (!areContentsEqual(lastVersion, currentContent)) {
-				// If the current content is different from the last version, insert a new version
-				insertNoteVersion(note);
-				versionIdx = activePage.versions.length - 1;
-			} else {
-				versionIdx = activePage.versions.length;
-			}
-		}
-
-		if (direction === 'prev') {
-			if (versionIdx > 0) versionIdx -= 1;
-		} else if (direction === 'next') {
-			if (versionIdx < activePage.versions.length - 1) versionIdx += 1;
-			else versionIdx = null; // Reset to latest
-
-			if (versionIdx === activePage.versions.length - 1) {
-				// If we reach the latest version, reset to null
-				versionIdx = null;
-			}
-		}
-
-		setContentByVersion(versionIdx);
-	}
-
 	const compressImageHandler = async (imageUrl, settings = {}, config = {}) => {
 		// Quick shortcut so we don’t do unnecessary work.
 		const settingsCompression = settings?.imageCompression ?? false;
@@ -662,8 +1058,8 @@ ${content}
 
 		// If user/settings want compression, pick their preferred size.
 		if (settingsCompression) {
-			width = settings?.imageCompressionSize?.width ?? null;
-			height = settings?.imageCompressionSize?.height ?? null;
+			width = settings?.imageCompressionSize?.width || null;
+			height = settings?.imageCompressionSize?.height || null;
 		}
 
 		// Apply config limits as an upper bound if any
@@ -751,6 +1147,9 @@ ${content}
 		}
 
 		if (file['type'].startsWith('image/') || isHeicImage(file)) {
+			const imageFile = isHeicImage(file) ? await convertHeicToJpeg(file).catch(() => null) : file;
+			if (!imageFile) throw new Error($i18n.t('Failed to read file'));
+
 			const uploadImagePromise = new Promise(async (resolve, reject) => {
 				let reader = new FileReader();
 				reader.onload = async (event) => {
@@ -770,7 +1169,7 @@ ${content}
 					}
 				};
 
-				reader.readAsDataURL(isHeicImage(file) ? await convertHeicToJpeg(file) : file);
+				reader.readAsDataURL(imageFile);
 			});
 
 			return await uploadImagePromise;
@@ -810,53 +1209,36 @@ ${content}
 		input.click();
 	};
 
-	const openNoteChat = async () => {
-		console.info('[note-chat] open requested', {
-			noteId: note?.id,
-			alreadyLoading: noteChatLoading,
-			currentChatId: noteChatId,
-			sidebarOpen: showNoteChat
-		});
-		if (!note?.id) return;
-		currentNoteComments = null;
-		showNoteChat = true;
-		if (noteChatLoading || noteChatId || noteChatDraftKey) return;
-
+	// The docked composer is always mounted, so list existing chats without creating one;
+	// an empty note gets a draft whose backing chat is created on the first message.
+	const loadNoteChat = async (noteId: string) => {
+		noteChatId = null;
+		noteChats = [];
+		noteChatDraftKey = '';
+		noteChatExpanded = false;
+		noteChatEngaged = false;
 		noteChatLoading = true;
-		const chat = await getNoteChatById(localStorage.token, note.id).catch((error) => {
-			console.error('[note-chat] open failed', { noteId: note?.id, error });
-			toast.error(`${error}`);
-			return null;
+		const chats = await getNoteChatsById(localStorage.token, noteId).catch((error) => {
+			console.error('[note-chat] history failed', { noteId, error });
+			return [];
 		});
-		const chats = chat
-			? await getNoteChatsById(localStorage.token, note.id).catch((error) => {
-					console.error('[note-chat] history failed', { noteId: note?.id, error });
-					return null;
-				})
-			: null;
+		if (noteId !== noteChatNoteId) return;
 		noteChatLoading = false;
-
-		if (chat?.id) {
-			console.info('[note-chat] open resolved', {
-				noteId: note.id,
-				chatId: chat.id,
-				title: chat.title,
-				hasChatPayload: !!chat.chat
-			});
-			noteChatId = chat.id;
-			noteChats = chats ?? [chat];
-			showNoteChat = true;
-		} else {
-			console.warn('[note-chat] open returned no chat id', { noteId: note.id, chat });
-		}
+		noteChats = chats ?? [];
+		if (noteChats.length > 0) noteChatId = noteChats[0].id;
+		else noteChatDraftKey = `${Date.now()}`;
 	};
+	$: if (note?.id && note.id !== noteChatNoteId) {
+		noteChatNoteId = note.id;
+		loadNoteChat(note.id);
+	}
 
 	const createNoteChat = async () => {
 		if (!note?.id || noteChatLoading) return;
 
 		noteChatId = null;
 		noteChatDraftKey = `${Date.now()}`;
-		showNoteChat = true;
+		noteChatExpanded = true;
 	};
 
 	const createNoteChatOnFirstMessage = async () => {
@@ -878,7 +1260,6 @@ ${content}
 
 			if (chat?.id) {
 				noteChats = chats ?? [chat, ...noteChats.filter((item) => item.id !== chat.id)];
-				showNoteChat = true;
 			}
 
 			return chat;
@@ -897,6 +1278,8 @@ ${content}
 		});
 
 		if (!deleted) return;
+		updateFolderChatLists({ id: chatId }, undefined, true);
+		closeChatTabs(chatId);
 
 		let chats =
 			(await getNoteChatsById(localStorage.token, note.id).catch((error) => {
@@ -905,16 +1288,8 @@ ${content}
 			})) ?? [];
 
 		if (noteChatId === chatId) {
-			let nextChat = chats[0];
-			if (!nextChat) {
-				nextChat = await getNoteChatById(localStorage.token, note.id).catch((error) => {
-					console.error('[note-chat] recreate failed after delete', { noteId: note?.id, error });
-					toast.error(`${error}`);
-					return null;
-				});
-				chats = nextChat ? [nextChat] : [];
-			}
-			noteChatId = nextChat?.id ?? null;
+			noteChatId = chats[0]?.id ?? null;
+			if (!noteChatId) noteChatDraftKey = `${Date.now()}`;
 		}
 
 		noteChats = chats;
@@ -941,9 +1316,9 @@ ${content}
 			debounceTimeout = null;
 			$socket?.emit('note:leave', { note_id: id });
 			note = null;
-			pinnedNotes.set(await getPinnedNoteList(localStorage.token).catch(() => []));
+			await refreshPins(localStorage.token);
 			toast.success($i18n.t('Note deleted successfully'));
-			goto('/notes');
+			goto('/library/notes');
 		} else {
 			toast.error($i18n.t('Failed to delete note'));
 		}
@@ -995,12 +1370,15 @@ ${content}
 		dragged = false;
 	};
 
-	const insertHandler = (content) => {
-		insertNoteVersion(note);
-		inputElement?.insertContent(content);
-	};
-
-	const noteEventHandler = async (_note) => {
+	const noteEventHandler = async (event) => {
+		const { type, data } = event?.data ?? {};
+		if (!data) return;
+		if (type === 'note:presence') {
+			presenceEventHandler(data);
+			return;
+		}
+		if (type !== 'note:updated') return;
+		const _note = data;
 		if (_note.id !== id || !note) return;
 		if (_note.page) {
 			const remote = _note.page;
@@ -1018,19 +1396,21 @@ ${content}
 				note.data.pages = note.data.pages.map((p) => (p.id === remote.id ? remote : p));
 				if (remote.id === activePageId && !note.write_access)
 					editor?.commands.setContent(
-						remote.content.json || remote.content.html || marked.parse(remote.content.md)
+						remote.content.json || remote.content.html || noteMarkdownToHtml(remote.content.md)
 					);
 			}
 			return;
 		}
 		if (_note.data?.pages) mergePages(_note.data.pages, _note.data.pages_revision);
 		if (_note.access_grants) note.access_grants = _note.access_grants;
+		if (_note.meta) note.meta = _note.meta;
 		if (_note.title && !titleInputFocused && !debounceTimeout) note.title = _note.title;
 
 		if (_note.updated_at) note.updated_at = _note.updated_at;
 	};
 
 	onMount(async () => {
+		document.addEventListener('keydown', paletteShortcut);
 		showNoteTabs = !$mobile && localStorage.getItem(`note-tabs-open:${$user?.id}`) === 'true';
 		noteTabsPreferenceReady = true;
 		await tick();
@@ -1039,7 +1419,8 @@ ${content}
 			resolveDefaultModelIds(
 				$baseModels,
 				$settings?.models,
-				$config?.default_models?.split(',')
+				$config?.default_models?.split(','),
+				$config?.fallback_default_models?.split(',')
 			)[0] ?? '';
 
 		const dropzoneElement = document.getElementById('note-editor');
@@ -1050,11 +1431,11 @@ ${content}
 	});
 
 	onDestroy(() => {
+		document.removeEventListener('keydown', paletteShortcut);
 		loadGeneration++;
 		if (note?.id) $socket?.emit('note:leave', { note_id: note.id });
 		if (debounceTimeout) clearTimeout(debounceTimeout);
-		$socket?.off('events:note', noteEventHandler);
-		$socket?.off('note:presence', presenceEventHandler);
+		$socket?.off('events', noteEventHandler);
 		$socket?.off('disconnect', clearPresence);
 		$socket?.off('connect', joinNote);
 
@@ -1066,18 +1447,17 @@ ${content}
 			// dropzoneElement?.removeEventListener('dragleave', onDragLeave);
 		}
 	});
+	import PageTitle from '$lib/components/common/PageTitle.svelte';
 </script>
 
-<svelte:head>
-	<!-- LICENSE covers this Open WebUI browser-title identifier.
+<!-- LICENSE covers this Open WebUI browser-title identifier.
 	Do not alter, remove, obscure, or replace it except as LICENSE permits:
 	https://docs.openwebui.com/license. -->
-	<title>
-		{note?.title
-			? `${note?.title.length > 30 ? `${note?.title.slice(0, 30)}...` : note?.title} / ${$WEBUI_NAME}`
-			: `${$WEBUI_NAME}`}
-	</title>
-</svelte:head>
+<PageTitle
+	title={note?.title
+		? `${note?.title.length > 30 ? `${note?.title.slice(0, 30)}...` : note?.title} / ${$WEBUI_NAME}`
+		: `${$WEBUI_NAME}`}
+/>
 
 {#if note && activePage}
 	<AccessControlModal
@@ -1110,6 +1490,37 @@ ${content}
 
 <FilesOverlay show={dragged} />
 
+{#if note}
+	<NotePalette
+		bind:show={showPalette}
+		mode={paletteMode}
+		commands={paletteCommands}
+		{loadGraph}
+		onOpen={openTarget}
+	/>
+	{#if activePage}
+		<NoteHistory
+			bind:show={showHistory}
+			noteId={note.id}
+			pageId={activePageId}
+			pageTitle={pageTitle(note, activePage)}
+			editable={note.write_access}
+			extensions={noteExtensions}
+			beforeRestore={flushActivePage}
+		/>
+	{/if}
+{/if}
+{#if previewTarget}
+	{#key previewTarget}
+		<NoteLinkPreview
+			{directory}
+			target={previewTarget.target}
+			anchor={previewTarget.element}
+			onClose={() => (previewTarget = null)}
+		/>
+	{/key}
+{/if}
+
 <DeleteConfirmDialog
 	bind:show={showDeleteConfirm}
 	title={$i18n.t('Delete note?')}
@@ -1118,16 +1529,22 @@ ${content}
 		showDeleteConfirm = false;
 	}}
 >
-	<div class=" text-sm text-gray-500">
+	<div class=" text-sm text-base-500">
 		{$i18n.t('This will delete')} <span class="  font-normal">{note?.title}</span>.
 	</div>
 </DeleteConfirmDialog>
 
-<div class="w-full h-full flex">
+<svelte:window
+	on:pointerdown={(event) => {
+		if (noteContent?.contains(event.target as Node)) noteChatEngaged = false;
+	}}
+/>
+
+<div bind:this={noteRoot} class="w-full h-full flex">
 	<div class="h-full flex flex-col min-w-0 flex-1 relative">
-		<div class="relative flex-1 w-full h-full flex justify-center pt-1.5 md:pt-2" id="note-editor">
+		<div class="relative flex-1 w-full h-full flex justify-center" id="note-editor">
 			{#if loading}
-				<div class=" absolute top-0 bottom-0 left-0 right-0 flex">
+				<div class=" absolute top-0 bottom-0 start-0 end-0 flex">
 					<div class="m-auto">
 						<Spinner className="size-5" />
 					</div>
@@ -1136,13 +1553,13 @@ ${content}
 				<div class=" w-full flex flex-col {loading ? 'opacity-20' : ''}">
 					<div class="shrink-0 w-full flex justify-between items-center px-1.5 md:px-3">
 						<div class="w-full min-w-0 flex items-center">
-							{#if $mobile}
+							{#if $mobile && !pageTab}
 								<Tooltip
 									content={$showSidebar ? $i18n.t('Close Sidebar') : $i18n.t('Open Sidebar')}
 								>
 									<button
 										id="sidebar-toggle-button"
-										class=" cursor-pointer flex rounded-lg hover:bg-gray-100 dark:hover:bg-gray-850 transition cursor-"
+										class=" cursor-pointer flex rounded-lg hover:bg-base-100 dark:hover:bg-base-850 transition cursor-"
 										aria-label={$showSidebar ? $i18n.t('Close Sidebar') : $i18n.t('Open Sidebar')}
 										type="button"
 										on:click={() => {
@@ -1156,10 +1573,42 @@ ${content}
 								</Tooltip>
 							{/if}
 
+							{#if folderName}
+								<!-- A note in a folder shows its folder as the folder's tab title does, then › and the title. -->
+								<a
+									href={`/folders/${note.folder_id}`}
+									class="ms-1.5 flex max-w-48 shrink-0 items-center gap-1.5 text-sm md:ms-0.5 text-base-400 transition-colors hover:text-base-700 dark:text-base-500 dark:hover:text-base-200"
+									on:click|preventDefault={() => goto(`/folders/${note.folder_id}`)}
+								>
+									<!-- The folder tab's icon: its emoji, or the folder glyph. -->
+									{#if noteFolder?.meta?.icon}
+										<Emoji shortCode={noteFolder.meta.icon} className="size-3.5" />
+									{:else}
+										<FolderIcon className="size-3.5 shrink-0" strokeWidth="2" />
+									{/if}
+									<span class="truncate">{folderName}</span>
+								</a>
+								<ChevronRight
+									className="mx-1 size-3.5 shrink-0 text-base-400 rtl:rotate-180 dark:text-base-500"
+									strokeWidth="2"
+								/>
+							{:else}
+								<Tooltip content={$i18n.t('Back')} className="flex shrink-0 ms-px md:-ms-1">
+									<button
+										class="flex h-6 {($settings?.highContrastMode ?? false)
+											? 'w-6'
+											: 'w-4'} items-center justify-center rounded-md text-base-400 transition-colors hover:text-base-700 dark:text-base-600 dark:hover:text-base-300"
+										aria-label={$i18n.t('Back')}
+										type="button"
+										on:click={() => goto('/library/notes')}
+									>
+										<ChevronLeft className="size-3" strokeWidth="2" />
+									</button>
+								</Tooltip>
+							{/if}
+
 							<input
-								class="w-full text-sm font-normal bg-transparent outline-hidden {$mobile
-									? 'ml-1'
-									: ''}"
+								class="w-full min-w-0 ms-0.5 text-sm font-normal bg-transparent outline-hidden"
 								type="text"
 								bind:this={titleInputElement}
 								bind:value={note.title}
@@ -1192,11 +1641,11 @@ ${content}
 
 							{#if titleInputFocused && !titleGenerating}
 								<div
-									class="flex self-center items-center space-x-1.5 z-10 translate-y-[0.5px] -translate-x-[0.5px] pl-2 pr-0.5"
+									class="flex self-center items-center space-x-1.5 z-10 translate-y-[0.5px] -translate-x-[0.5px] ps-2 pe-0.5"
 								>
 									<Tooltip content={$i18n.t('Generate')}>
 										<button
-											class="flex size-5 items-center justify-center self-center dark:hover:text-white transition disabled:cursor-not-allowed"
+											class="flex size-5 items-center justify-center self-center dark:hover:text-base-0 transition disabled:cursor-not-allowed"
 											id="generate-title-button"
 											aria-label={$i18n.t('Generate')}
 											disabled={(note?.user_id !== $user?.id && $user?.role !== 'admin') ||
@@ -1225,15 +1674,14 @@ ${content}
 
 							<div class="flex items-center gap-0.5 shrink-0">
 								{#if note?.write_access}
-									{#if editor}
+									{#if editor && !showSource}
 										<div>
 											<div class="flex items-center gap-0.5 self-center min-w-fit" dir="ltr">
 												<button
-													class="self-center p-1 hover:enabled:bg-black/5 dark:hover:enabled:bg-white/5 dark:hover:enabled:text-white hover:enabled:text-black rounded-md transition disabled:cursor-not-allowed disabled:text-gray-500 disabled:hover:text-gray-500"
+													class="self-center p-1 hover:enabled:bg-base-1000/5 dark:hover:enabled:bg-base-0/5 dark:hover:enabled:text-base-0 hover:enabled:text-base-1000 rounded-md transition disabled:cursor-not-allowed disabled:text-base-500 disabled:hover:text-base-500"
 													aria-label={$i18n.t('Undo')}
 													on:click={() => {
 														editor.chain().focus().undo().run();
-														// versionNavigateHandler('prev');
 													}}
 													disabled={!editor.can().undo()}
 												>
@@ -1241,11 +1689,10 @@ ${content}
 												</button>
 
 												<button
-													class="self-center p-1 hover:enabled:bg-black/5 dark:hover:enabled:bg-white/5 dark:hover:enabled:text-white hover:enabled:text-black rounded-md transition disabled:cursor-not-allowed disabled:text-gray-500 disabled:hover:text-gray-500"
+													class="self-center p-1 hover:enabled:bg-base-1000/5 dark:hover:enabled:bg-base-0/5 dark:hover:enabled:text-base-0 hover:enabled:text-base-1000 rounded-md transition disabled:cursor-not-allowed disabled:text-base-500 disabled:hover:text-base-500"
 													aria-label={$i18n.t('Redo')}
 													on:click={() => {
 														editor.chain().focus().redo().run();
-														// versionNavigateHandler('next');
 													}}
 													disabled={!editor.can().redo()}
 												>
@@ -1256,82 +1703,56 @@ ${content}
 									{/if}
 								{/if}
 
-								<Tooltip content={$i18n.t('Chat')} placement="top">
-									<button
-										type="button"
-										class="p-1 bg-transparent hover:bg-white/5 transition rounded-lg"
-										aria-label={$i18n.t('Chat')}
-										bind:this={noteChatButtonElement}
-										on:click={openNoteChat}
-									>
-										<ChatBubbleOval className="size-4" strokeWidth="1.8" />
-									</button>
-								</Tooltip>
-
-								{#if note?.write_access}
-									<RecordMenu
-										onRecord={async () => {
-											displayMediaRecord = false;
-
-											try {
-												let stream = await navigator.mediaDevices
-													.getUserMedia({ audio: true })
-													.catch(function (err) {
-														toast.error(
-															$i18n.t(`Permission denied when accessing microphone: {{error}}`, {
-																error: err
-															})
-														);
-														return null;
-													});
-
-												if (stream) {
-													recording = true;
-													const tracks = stream.getTracks();
-													tracks.forEach((track) => track.stop());
-												}
-												stream = null;
-											} catch {
-												toast.error($i18n.t('Permission denied when accessing microphone'));
-											}
-										}}
-										onCaptureAudio={async () => {
-											displayMediaRecord = true;
-
-											recording = true;
-										}}
-										onUpload={async () => {
-											const input = document.createElement('input');
-											input.type = 'file';
-											input.accept = 'audio/*';
-											input.multiple = false;
-											input.click();
-
-											input.onchange = async (e) => {
-												const files = e.target.files;
-
-												if (files && files.length > 0) {
-													await inputFileHandler(files[0]);
-												}
-											};
+								{#if commentsEnabled}
+									<Dropdown
+										show={!!currentNoteComments}
+										role="dialog"
+										ariaLabel={$i18n.t('Comments')}
+										align="end"
+										maxHeight="min(36rem, calc(100dvh - 6rem))"
+										contentClass="w-[min(24rem,calc(100vw-2rem))] h-[min(36rem,calc(100dvh-6rem))] rounded-3xl border border-base-100/50 dark:border-base-800/50 bg-base-0 dark:bg-base-900 shadow-lg overflow-hidden! z-50"
+										onOpenChange={(open) => {
+											if (!open) currentNoteComments = null;
+											else currentNoteComments ??= { resource_type: 'note', resource_id: note.id };
 										}}
 									>
-										<Tooltip content={$i18n.t('Record')} placement="top">
-											<button
-												type="button"
-												class="p-1 bg-transparent hover:bg-white/5 transition rounded-lg"
-												aria-label={$i18n.t('Record')}
-											>
-												<Mic className="size-4" />
-											</button>
-										</Tooltip>
-									</RecordMenu>
+										<CommentButton
+											className="flex items-center justify-center p-1 bg-transparent hover:bg-base-0/5 transition rounded-lg"
+											onComment={(request) =>
+												(currentNoteComments = currentNoteComments ? null : request)}
+											resource={{ resource_type: 'note', resource_id: note.id }}
+										/>
+										<div slot="content" class="h-full">
+											{#if currentNoteComments}
+												{#key `${$user.id}:${note.id}:${currentNoteComments.comment_id ?? ''}`}
+													<CommentsPanel
+														bind:view={currentNoteComments}
+														onClose={() => (currentNoteComments = null)}
+													/>
+												{/key}
+											{/if}
+										</div>
+									</Dropdown>
 								{/if}
 
 								<NoteMenu
 									bind:autoFormat
 									showAutoFormat={note?.write_access ?? false}
+									bind:source={showSource}
+									showSourceToggle={!!editor}
 									onUploadFiles={note?.write_access ? uploadNoteFilesHandler : null}
+									onAddProperty={note?.write_access ? addProperty : null}
+									onAccess={note?.write_access &&
+									($user?.permissions?.sharing?.notes || $user?.role === 'admin') &&
+									(note?.user_id === $user?.id || $user?.role === 'admin')
+										? () => {
+												savedAccessGrants = structuredClone(note.access_grants ?? []);
+												showAccessControlModal = true;
+											}
+										: null}
+									onHistory={() => (showHistory = true)}
+									folderId={note?.folder_id}
+									onMove={note?.user_id === $user?.id ? moveHandler : null}
 									onDownload={(type) => {
 										downloadHandler(type);
 									}}
@@ -1362,28 +1783,16 @@ ${content}
 									onDelete={() => {
 										showDeleteConfirm = true;
 									}}
-									isPinned={$pinnedNotes.some((n) => n.id === note.id)}
-									onPin={async () => {
-										await toggleNotePinnedStatusById(localStorage.token, note.id);
-										note.is_pinned = !note.is_pinned;
-										pinnedNotes.set(await getPinnedNoteList(localStorage.token).catch(() => []));
-									}}
+									isPinned={isPinned($pins, 'note', note.id)}
+									onPin={() => togglePin(localStorage.token, 'note', note.id)}
 								>
 									<button
 										type="button"
-										class="p-1 bg-transparent hover:bg-white/5 transition rounded-lg"
+										class="p-1 bg-transparent hover:bg-base-0/5 transition rounded-lg"
 										aria-label={$i18n.t('Note Menu')}
 									>
 										<EllipsisHorizontal className="size-5" />
 									</button>
-									<svelte:fragment slot="actions" let:close>
-										<CommentButton
-											menu
-											onOpen={close}
-											onComment={(request) => (currentNoteComments = request)}
-											resource={{ resource_type: 'note', resource_id: note.id }}
-										/>
-									</svelte:fragment>
 								</NoteMenu>
 
 								{#if liveParticipants.length > 0}
@@ -1397,20 +1806,8 @@ ${content}
 									</div>
 								{/if}
 
-								{#if note?.write_access}
-									{#if $user?.permissions?.sharing?.notes || $user?.role === 'admin'}
-										<div class="ml-1.5">
-											<AccessButton
-												on:click={() => {
-													savedAccessGrants = structuredClone(note.access_grants ?? []);
-													showAccessControlModal = true;
-												}}
-												disabled={note?.user_id !== $user?.id && $user?.role !== 'admin'}
-											/>
-										</div>
-									{/if}
-								{:else}
-									<div class="shrink-0 text-xs text-gray-500 px-2 py-1">
+								{#if !note?.write_access}
+									<div class="shrink-0 text-xs text-base-500 px-2 py-1">
 										{$i18n.t('Read-Only Access')}
 									</div>
 								{/if}
@@ -1429,11 +1826,11 @@ ${content}
 							}}
 						>
 							<div
-								class="flex gap-0.5 items-center text-xs font-normal text-gray-500 dark:text-gray-500 w-full"
+								class="flex gap-0.5 items-center text-xs font-normal text-base-500 dark:text-base-500 w-full"
 							>
-								<div class="min-w-0 max-w-40 pl-2 pr-1">
+								<div class="min-w-0 max-w-40 ps-2 pe-1">
 									<button
-										class="flex max-w-full items-center gap-1 bg-transparent text-xs text-gray-500 hover:text-gray-900 dark:hover:text-gray-100 transition"
+										class="flex max-w-full items-center gap-1 bg-transparent text-xs text-base-500 hover:text-base-900 dark:hover:text-base-100 transition"
 										aria-expanded={showNoteTabs}
 										aria-controls="note-tabs-panel"
 										bind:this={pagesToggleElement}
@@ -1468,7 +1865,7 @@ ${content}
 										>
 									{:else if dayjs(note.created_at / 1000000)
 										.locale($i18n.language)
-										.isSame(dayjs().locale($i18n.language).subtract(1, 'week'), 'week')}
+										.isAfter(dayjs().subtract(7, 'day'), 'day')}
 										<span
 											>{dayjs(note.created_at / 1000000)
 												.locale($i18n.language)
@@ -1478,7 +1875,7 @@ ${content}
 										<span
 											>{dayjs(note.created_at / 1000000)
 												.locale($i18n.language)
-												.format($i18n.t('DD/MM/YYYY'))}</span
+												.format('L')}</span
 										>
 									{/if}
 								</div>
@@ -1504,25 +1901,30 @@ ${content}
 					{#if previousPage}
 						<div
 							role="status"
-							class="flex items-center gap-3 px-4 py-2 text-sm bg-amber-50 dark:bg-amber-950"
+							class="mx-3 mt-2 mb-1 flex items-center gap-3 rounded-xl bg-base-50 px-3 py-1.5 text-xs text-base-600 dark:bg-base-850 dark:text-base-300"
 						>
-							<span class="flex-1"
+							<span class="min-w-0 flex-1"
 								>{$i18n.t(
 									'A page changed elsewhere. Your previous text is available to download.'
 								)}</span
 							>
 							<button
-								class="underline"
+								type="button"
+								class="shrink-0 text-base-900 transition hover:underline dark:text-base-100"
 								on:click={() =>
 									saveAs(
 										new Blob([previousPage.content.md], { type: 'text/markdown' }),
 										`${previousPage.title}.md`
 									)}>{$i18n.t('Download')}</button
 							>
-							<button on:click={() => (previousPage = null)}>{$i18n.t('Dismiss')}</button>
+							<button
+								type="button"
+								class="shrink-0 text-base-500 transition hover:text-base-900 dark:text-base-400 dark:hover:text-base-100"
+								on:click={() => (previousPage = null)}>{$i18n.t('Dismiss')}</button
+							>
 						</div>
 					{/if}
-					<div class="flex min-h-0 flex-1">
+					<div class="relative flex min-h-0 flex-1">
 						<NotePanel
 							bind:show={showNoteTabs}
 							ariaLabel={$i18n.t('Pages')}
@@ -1560,207 +1962,301 @@ ${content}
 									toast.success($i18n.t('Copied link to clipboard'));
 								}}
 								onDownload={(pageId, format) => downloadHandler(format, pageId)}
-							/>
-						</NotePanel>
-						<div
-							class="min-w-0 flex-1 h-full overflow-auto px-3 relative flex flex-col"
-							id="note-content-container"
-							role="tabpanel"
-							aria-label={activePage?.id === 'main' && activePage.inherit_note_title !== false
-								? note.title || $i18n.t('Untitled')
-								: activePage?.title}
-						>
-							<div
-								use:commentSurface={{
-									resource_type: 'note',
-									resource_id: note.id,
-									target_type: 'note_page',
-									target_id: activePageId,
-									surface_id: activePageId,
-									content_hash: note.write_access
-										? contentHash(noteCommentText(activePage.content))
-										: savedCommentHashes[activePageId],
-									enabled: versionIdx === null,
-									prepare: flushActivePage,
-									onComment: (target) =>
-										(currentNoteComments = {
-											resource_type: 'note',
-											resource_id: note.id,
-											...target
-										})
-								}}
+								showTree={panelView === 'pages'}
+								onLinkDrop={note.write_access
+									? (pageId, x, y) => {
+											const pos = editor?.view.posAtCoords({ left: x, top: y })?.pos;
+											if (pos === undefined) return;
+											editor
+												.chain()
+												.focus()
+												.insertContentAt(pos, {
+													type: 'noteLink',
+													attrs: { noteId: note.id, pageId }
+												})
+												.run();
+										}
+									: null}
 							>
-								{#each [activePage] as renderedPage (`${note.id}:${renderedPage.id}:${renderedPage.generation}:${autoFormat}`)}
-									<RichTextInput
-										{autoFormat}
-										bind:this={inputElement}
-										on:editor={(event) => (editor = event.detail)}
-										id={`note-${note.id}-${renderedPage.id}`}
-										className="input-prose-sm ps-4 pe-0.5 pt-2 flex-1 min-h-[12rem]"
-										json={true}
-										bind:value={renderedPage.content.json}
-										html={editorHtml}
-										documentId={activeDocumentId}
-										bind:cursorTarget
-										collaboration={true}
-										socket={$socket}
-										user={$user}
-										dragHandle={true}
-										link={true}
-										image={true}
-										attachments={true}
-										placeholder={$i18n.t('Write something...')}
-										editable={versionIdx === null && note?.write_access}
-										onSelectionUpdate={({ editor }) => {
-											const { from, to } = editor.state.selection;
-											const selectedText = editor.state.doc.textBetween(from, to, ' ');
-
-											if (selectedText.length === 0) {
-												selectedContent = null;
-											} else {
-												selectedContent = {
-													text: selectedText,
-													from: from,
-													to: to
-												};
-											}
-										}}
-										onChange={(content) => {
-											renderedPage.content.json = content.json;
-											renderedPage.content.html = content.html;
-											renderedPage.content.md = content.md;
-										}}
-										fileHandler={true}
-										onFileDrop={(currentEditor, files, pos) =>
-											inputFilesHandler(files, currentEditor, pos)}
-										onFilePaste={() => {}}
-										on:paste={(event) => {
-											const e = event.detail.event || event;
-											const pasted = Array.from(e.clipboardData?.files ?? []);
-											if (pasted.length) {
-												e.preventDefault();
-												inputFilesHandler(pasted);
-											}
-										}}
+								<div slot="title" role="tablist" class="flex items-center gap-2.5">
+									{#each [['pages', $i18n.t('Pages')], ['outline', $i18n.t('Outline')], ['links', $i18n.t('Links')]] as [view, label]}
+										<button
+											type="button"
+											role="tab"
+											aria-selected={panelView === view}
+											class="transition {panelView === view
+												? 'text-base-900 dark:text-base-100'
+												: 'hover:text-base-800 dark:hover:text-base-200'}"
+											on:click={() => (panelView = view)}>{label}</button
+										>
+									{/each}
+								</div>
+								{#if panelView !== 'pages'}
+									<NoteSidePanel
+										{editor}
+										noteId={note.id}
+										pageId={activePageId}
+										{directory}
+										view={panelView}
+										onOpen={openTarget}
 									/>
-								{/each}
+								{/if}
+							</NoteTabs>
+						</NotePanel>
+						<div class="relative min-w-0 flex-1 h-full flex flex-col">
+							<div
+								class="min-w-0 flex-1 h-full overflow-auto px-3 pb-32 relative flex flex-col"
+								id="note-content-container"
+								bind:this={noteContent}
+								role="tabpanel"
+								aria-label={activePage?.id === 'main' && activePage.inherit_note_title !== false
+									? note.title || $i18n.t('Untitled')
+									: activePage?.title}
+							>
+								{#if showSource}
+									<textarea
+										class="pt-2 flex-1 min-h-[12rem] w-full resize-none bg-transparent text-sm outline-hidden [field-sizing:content]"
+										aria-label={$i18n.t('Markdown')}
+										placeholder={$i18n.t('Write something...')}
+										readonly={!note?.write_access}
+										bind:value={sourceText}
+										on:input={() => editor?.commands.setContent(noteMarkdownToHtml(sourceText))}
+									/>
+								{/if}
+								{#if activePageId === note.data.pages[0].id}
+									<NoteProperties
+										bind:this={propertiesElement}
+										properties={note.meta?.properties ?? {}}
+										editable={note.write_access}
+										knownTypes={Object.assign(
+											{},
+											...(graph?.notes ?? []).map((other) => other.property_types ?? {})
+										)}
+										onChange={saveProperties}
+									/>
+								{/if}
+								<div
+									class:hidden={showSource}
+									use:commentSurface={{
+										resource_type: 'note',
+										resource_id: note.id,
+										target_type: 'note_page',
+										target_id: activePageId,
+										surface_id: activePageId,
+										content_hash: () =>
+											note.write_access
+												? contentHash(noteCommentText(activePage.content))
+												: savedCommentHashes[activePageId],
+										toolbar_id: selectionCommentsEnabled ? `note-${note.id}-formatting` : undefined,
+										prepare: flushActivePage,
+										onComment: (target) =>
+											(currentNoteComments = {
+												resource_type: 'note',
+												resource_id: note.id,
+												...target
+											})
+									}}
+								>
+									{#each [activePage] as renderedPage (`${note.id}:${renderedPage.id}:${renderedPage.generation}:${autoFormat}`)}
+										<RichTextInput
+											{autoFormat}
+											bind:this={inputElement}
+											on:editor={(event) => {
+												editor = event.detail;
+												focusOpenedNote(event.detail);
+											}}
+											id={`note-${note.id}-${renderedPage.id}`}
+											className="input-prose-sm ps-4 pe-0.5 pt-2 flex-1 min-h-[12rem]"
+											json={true}
+											bind:value={renderedPage.content.json}
+											html={editorHtml}
+											extensions={noteExtensions}
+											floatingMenu={false}
+											documentId={activeDocumentId}
+											bind:cursorTarget
+											collaboration={true}
+											socket={$socket}
+											user={$user}
+											dragHandle={true}
+											link={true}
+											image={true}
+											attachments={true}
+											placeholder={$i18n.t('Write something...')}
+											editable={note?.write_access}
+											onComment={selectionCommentsEnabled ? commentOnSelection : null}
+											onSelectionUpdate={({ editor }) => {
+												const { from, to } = editor.state.selection;
+												const selectedText = editor.state.doc.textBetween(from, to, ' ');
+
+												if (selectedText.length === 0) {
+													selectedContent = null;
+												} else {
+													selectedContent = {
+														text: selectedText,
+														from: from,
+														to: to
+													};
+												}
+											}}
+											onChange={(content) => {
+												renderedPage.content.json = content.json;
+												renderedPage.content.html = content.html;
+												renderedPage.content.md = content.md;
+											}}
+											fileHandler={true}
+											onFileDrop={(currentEditor, files, pos) =>
+												inputFilesHandler(files, currentEditor, pos)}
+											onFilePaste={() => {}}
+											on:paste={(event) => {
+												const e = event.detail.event || event;
+												const pasted = Array.from(e.clipboardData?.files ?? []);
+												if (pasted.length) {
+													e.preventDefault();
+													inputFilesHandler(pasted);
+												}
+											}}
+										/>
+									{/each}
+								</div>
 							</div>
 						</div>
+						{#if note}
+							<!-- The composer keeps its position; expanding only grows the conversation above it. -->
+							<!-- Collapsed, it floats over the page on the same fade as the folder composer. -->
+							<!-- It sits on the whole row, so the pages panel doesn't shift it. -->
+							<div
+								class="pointer-events-none absolute inset-x-0 bottom-0 z-30 flex flex-col {noteChatExpanded
+									? ''
+									: 'pt-8'}"
+							>
+								{#if noteChatExpanded}
+									<!-- The fade stays at the composer's height, so text beside the open chat stays readable. -->
+									<div
+										class="absolute inset-x-0 bottom-0 h-36 bg-linear-to-t from-base-0 from-40% to-transparent dark:from-base-900"
+									></div>
+								{:else}
+									<div
+										class="absolute inset-0 bg-linear-to-t from-base-0 from-40% to-transparent transition-opacity duration-200 dark:from-base-900 {noteChatOpen
+											? ''
+											: 'opacity-0'}"
+									></div>
+								{/if}
+								<div class="relative flex justify-center">
+									<!-- Side padding lives on the column so the composer keeps its box in both states. -->
+									<!-- Folded, only the pill takes the pointer; the composer stays mounted underneath it. -->
+									<div
+										role="presentation"
+										class="relative flex w-full max-w-3xl flex-col rounded-t-3xl border border-b-0 {noteChatExpanded
+											? 'h-[min(60dvh,36rem)] border-base-100/40 bg-base-0 pt-1.5 dark:border-base-800/25 dark:bg-base-900'
+											: 'border-transparent'} {noteChatOpen ? 'pointer-events-auto' : ''}"
+										on:mouseenter={() => (noteChatHovered = true)}
+										on:mouseleave={() => (noteChatHovered = false)}
+										on:focusin={() => (noteChatEngaged = true)}
+									>
+										{#if !noteChatOpen}
+											<button
+												type="button"
+												class="pointer-events-auto absolute bottom-3.5 left-1/2 z-10 flex h-6 w-32 -translate-x-1/2 items-center justify-center rounded-full bg-base-100/70 text-base-500 backdrop-blur-sm transition hover:text-base-800 dark:bg-base-800/60 dark:text-base-400 dark:hover:text-base-100"
+												on:click={async () => {
+													noteChatEngaged = true;
+													await tick();
+													noteChatMessageInput?.focus({ preventScroll: true });
+												}}
+											>
+												<Spark className="size-3" strokeWidth="2" />
+												<span class="sr-only">{$i18n.t('Chat')}</span>
+											</button>
+										{/if}
+										<div
+											class="flex min-h-0 flex-1 flex-col transition-[opacity,translate,visibility] duration-200 {noteChatOpen
+												? ''
+												: 'invisible translate-y-2 opacity-0'}"
+										>
+											{#if !noteChatExpanded}
+												<button
+													type="button"
+													class="mb-0.5 ms-3 flex max-w-full items-center gap-1 self-start rounded-lg px-1.5 py-0.5 text-xs text-base-500 transition hover:text-base-800 dark:text-base-400 dark:hover:text-base-100"
+													aria-expanded="false"
+													bind:this={noteChatExpandButtonElement}
+													on:click={async () => {
+														noteChatExpanded = true;
+														await tick();
+														if (!$mobile && document.activeElement === document.body)
+															noteChatMessageInput?.focus({ preventScroll: true });
+													}}
+												>
+													<ChevronUp className="size-3 shrink-0" strokeWidth="2" />
+													<span class="truncate"
+														>{noteChats.find((chat) => chat.id === noteChatId)?.title ||
+															$i18n.t('Chat')}</span
+													>
+													<span class="sr-only">{$i18n.t('Expand')}</span></button
+												>
+											{/if}
+											<div class="flex min-h-0 flex-1 flex-col">
+												{#if !noteChatLoading && (noteChatId || noteChatDraftKey)}
+													{#key note.id}
+														<Chat
+															embedded={true}
+															chatIdProp={noteChatId ?? ''}
+															embeddedChats={noteChats}
+															embeddedDraftKey={noteChatDraftKey}
+															suggestedPrompts={noteChatSuggestedPrompts}
+															selectedText={selectedContent?.text ?? ''}
+															notePageId={activePageId}
+															noteFiles={noteAttachmentFiles}
+															embeddedCollapsed={!noteChatExpanded}
+															embeddedInset
+															onRecordedAudio={noteAudioHandler}
+															bind:messageInput={noteChatMessageInput}
+															bind:prompt={noteChatPrompt}
+															onCollapseEmbedded={async () => {
+																noteChatExpanded = false;
+																await tick();
+																if (document.activeElement === document.body)
+																	noteChatExpandButtonElement?.focus();
+															}}
+															onBeforeNoteSubmit={async () => {
+																noteChatExpanded = true;
+																await flushActivePage();
+															}}
+															onInsertToNote={note?.write_access
+																? (content) => inputElement?.insertContent(content)
+																: null}
+															onNewEmbeddedChat={createNoteChat}
+															onCreateEmbeddedChat={createNoteChatOnFirstMessage}
+															onSelectEmbeddedChat={(chatId) => {
+																if (!chatId || chatId === noteChatId) return;
+																noteChatId = chatId;
+																noteChatDraftKey = '';
+															}}
+															onDeleteEmbeddedChat={deleteNoteChat}
+															onEmbeddedChatTitle={(chatId, title) => {
+																noteChats = noteChats.map((chat) =>
+																	chat.id === chatId
+																		? {
+																				...chat,
+																				title,
+																				chat: {
+																					...(chat.chat ?? {}),
+																					title
+																				}
+																			}
+																		: chat
+																);
+															}}
+														/>
+													{/key}
+												{/if}
+											</div>
+										</div>
+									</div>
+								</div>
+							</div>
+						{/if}
 					</div>
 				</div>
 			{/if}
 		</div>
-		{#if recording}
-			<div class="absolute z-50 bottom-0 right-0 p-3.5 flex select-none">
-				<div class="flex-1 w-full">
-					<VoiceRecording
-						bind:recording
-						className="p-1 w-full max-w-full"
-						transcribe={false}
-						displayMedia={displayMediaRecord}
-						echoCancellation={false}
-						noiseSuppression={false}
-						onCancel={() => {
-							recording = false;
-							displayMediaRecord = false;
-						}}
-						onConfirm={(data) => {
-							if (data?.file) {
-								inputFileHandler(data?.file);
-							}
-
-							recording = false;
-							displayMediaRecord = false;
-						}}
-					/>
-				</div>
-			</div>
-		{/if}
 	</div>
-	<NotePanel bind:show={showNoteChat} ariaLabel={$i18n.t('Chat')} onClose={closeNotePanel}>
-		<div class="flex items-center justify-between px-2 pt-2 pb-1 shrink-0">
-			<div class="flex gap-1 min-w-0 overflow-x-auto scrollbar-hidden">
-				{#each commentsEnabled ? ['Chat', 'Comments'] : ['Chat'] as tab}
-					<button
-						type="button"
-						aria-pressed={tab === 'Comments' ? !!currentNoteComments : !currentNoteComments}
-						class="inline-flex items-center justify-center gap-1 px-2.5 py-0.5 text-sm rounded-lg transition whitespace-nowrap {(
-							tab === 'Comments' ? !!currentNoteComments : !currentNoteComments
-						)
-							? 'bg-gray-100/40 dark:bg-gray-800/25 font-normal text-gray-700 dark:text-gray-200'
-							: 'text-gray-500 dark:text-gray-400 hover:bg-gray-100/30 dark:hover:bg-gray-800/20 hover:text-gray-600 dark:hover:text-gray-300'}"
-						on:click={() =>
-							tab === 'Comments'
-								? (currentNoteComments = { resource_type: 'note', resource_id: note.id })
-								: openNoteChat()}
-					>
-						{$i18n.t(tab)}
-						{#if tab === 'Comments' && noteCommentCount > 0}<span
-								class="text-[0.8125rem] leading-none text-gray-400/70 dark:text-gray-500/70"
-								>{noteCommentCount}</span
-							>{/if}
-					</button>
-				{/each}
-			</div>
-			<button
-				type="button"
-				aria-label={$i18n.t('Close')}
-				class="py-1 px-0 text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-100"
-				on:click={closeNotePanel}><XMark className="size-4" /></button
-			>
-		</div>
-		{#if currentNoteComments}
-			<div class="flex-1 min-h-0">
-				{#key `${$user.id}:${note.id}:${currentNoteComments.comment_id ?? ''}`}
-					<CommentsPanel
-						embedded
-						bind:view={currentNoteComments}
-						onCountChange={(count) => (noteCommentCount = count)}
-					/>
-				{/key}
-			</div>
-		{/if}
-		<div class="flex-1 min-h-0" class:hidden={!!currentNoteComments}>
-			{#if noteChatLoading}
-				<div class="flex h-full items-center justify-center">
-					<Spinner className="size-5" />
-				</div>
-			{:else if note && (noteChatId || noteChatDraftKey)}
-				<Chat
-					embedded={true}
-					chatIdProp={noteChatId ?? ''}
-					embeddedChats={noteChats}
-					embeddedDraftKey={noteChatDraftKey}
-					suggestedPrompts={noteChatSuggestedPrompts}
-					selectedText={selectedContent?.text ?? ''}
-					notePageId={activePageId}
-					noteFiles={noteAttachmentFiles}
-					onBeforeNoteSubmit={flushActivePage}
-					onInsertToNote={note?.write_access ? insertHandler : null}
-					onNewEmbeddedChat={createNoteChat}
-					onCreateEmbeddedChat={createNoteChatOnFirstMessage}
-					onSelectEmbeddedChat={(chatId) => {
-						if (!chatId || chatId === noteChatId) return;
-						noteChatId = chatId;
-						noteChatDraftKey = '';
-					}}
-					onDeleteEmbeddedChat={deleteNoteChat}
-					onEmbeddedChatTitle={(chatId, title) => {
-						noteChats = noteChats.map((chat) =>
-							chat.id === chatId
-								? {
-										...chat,
-										title,
-										chat: {
-											...(chat.chat ?? {}),
-											title
-										}
-									}
-								: chat
-						);
-					}}
-				/>
-			{/if}
-		</div>
-	</NotePanel>
 </div>

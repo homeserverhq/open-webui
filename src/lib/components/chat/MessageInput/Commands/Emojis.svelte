@@ -1,8 +1,8 @@
 <script lang="ts">
 	import { getContext } from 'svelte';
 
-	import { WEBUI_BASE_URL } from '$lib/constants';
 	import emojiShortCodes from '$lib/emoji-shortcodes.json';
+	import Emoji from '$lib/components/common/Emoji.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 
 	const i18n = getContext('i18n');
@@ -70,7 +70,7 @@
 
 	{#each filteredItems as emoji, emojiIdx}
 		<button
-			class="flex h-6 w-full items-center rounded-xl px-2 text-left text-[0.8125rem] transition-colors duration-75 hover:bg-gray-50/40 dark:hover:bg-gray-800/40 {emojiIdx ===
+			class="flex h-6 w-full items-center rounded-xl px-2 text-start text-[0.8125rem] transition-colors duration-75 hover:bg-base-50/40 dark:hover:bg-base-800/40 {emojiIdx ===
 			selectedIdx
 				? 'app-interactive-active selected-command-option-button'
 				: ''}"
@@ -86,12 +86,7 @@
 		>
 			<div class="flex w-full min-w-0 items-center gap-2">
 				<div class="flex w-4 shrink-0 items-center justify-center">
-					<img
-						src="{WEBUI_BASE_URL}/assets/emojis/{emoji.name.toLowerCase()}.svg"
-						alt={emoji.name}
-						class="size-3.5"
-						loading="lazy"
-					/>
+					<Emoji shortCode={emoji.shortCodes[0]} className="size-3.5" />
 				</div>
 				<div class="truncate min-w-0 flex-1">
 					:{emoji.shortCodes[0]}:

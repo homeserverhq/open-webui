@@ -33,8 +33,6 @@ import validators
 from requests.adapters import HTTPAdapter
 from fastapi import HTTPException
 from fastapi.concurrency import run_in_threadpool
-from langchain_core.document_loaders import BaseLoader
-from langchain_core.documents import Document
 from open_webui.config import (
     DEFAULT_CONFIG,
     ENABLE_LOCAL_WEB_FETCH,
@@ -50,6 +48,7 @@ from open_webui.env import (
     USER_AGENT,
     USE_SLIM,
 )
+from open_webui.retrieval.loaders.base import BaseLoader, Document
 from open_webui.retrieval.loaders.external_web import ExternalWebLoader
 from open_webui.retrieval.loaders.microsoft_web_iq import MicrosoftWebIQLoader
 from open_webui.retrieval.loaders.tavily import TavilyLoader
@@ -310,11 +309,15 @@ _DROPPED_RESPONSE_HEADERS = {'connection', 'content-encoding', 'content-length',
 # The Playwright loader only reads the page HTML, which none of these feed.
 _DROPPED_RESOURCE_TYPES = {'font', 'image', 'media'}
 
-# unstructured keeps only the first <main>, so text in any others would be dropped.
-_UNWRAP_EXTRA_MAINS = (
-    '() => { const mains = document.querySelectorAll("main"); '
-    'if (mains.length > 1) mains.forEach(main => main.replaceWith(...main.childNodes)); }'
-)
+# Include collapsed disclosures, even when a named group permits only one to be open.
+_RENDERED_PAGE_TEXT = """() => {
+    for (const details of document.querySelectorAll('details')) {
+        details.removeAttribute('name');
+        details.open = true;
+    }
+    const mains = document.querySelectorAll('main');
+    return (mains.length === 1 ? mains[0] : document.body).innerText;
+}"""
 
 
 def _forwardable_request_headers(headers: Dict[str, str]) -> Dict[str, str]:
@@ -353,10 +356,16 @@ def verify_ssl_cert(url: str) -> bool:
         return True
 
     try:
-        hostname = url.split('://')[-1].split('/')[0]
-        context = ssl.create_default_context(cafile=certifi.where())
+        parsed_url = urllib.parse.urlparse(url)
+        hostname = parsed_url.hostname
+        context = (
+            AIOHTTP_CLIENT_SESSION_SSL
+            if isinstance(AIOHTTP_CLIENT_SESSION_SSL, ssl.SSLContext)
+            else ssl.create_default_context(cafile=certifi.where())
+        )
         with context.wrap_socket(ssl.socket(), server_hostname=hostname) as s:
-            s.connect((hostname, 443))
+            s.settimeout(10)
+            s.connect((hostname, parsed_url.port or 443))
         return True
     except ssl.SSLError:
         return False
@@ -799,8 +808,7 @@ class SafePlaywrightURLLoader(BaseLoader, RateLimitMixin, URLProcessingMixin):
                 503, 'Playwright is unavailable in slim. Use basic HTTP fetching or an external web loader.'
             )
 
-        for package in ('playwright', 'unstructured'):
-            import_module(package)
+        import_module('playwright')
 
         proxy_server = proxy.get('server') if proxy else None
         if trust_env and not proxy_server:
@@ -823,12 +831,6 @@ class SafePlaywrightURLLoader(BaseLoader, RateLimitMixin, URLProcessingMixin):
         self.playwright_ws_url = playwright_ws_url
         self.trust_env = trust_env
         self.playwright_timeout = playwright_timeout
-
-    @staticmethod
-    def _extract_html(html):
-        from unstructured.partition.html import partition_html
-
-        return '\n\n'.join(str(element) for element in partition_html(text=html))
 
     def _request_timeout(self) -> float:
         # per-hop budget, since page.goto's timeout cannot reach into our own fetch and 0 disables
@@ -994,8 +996,7 @@ class SafePlaywrightURLLoader(BaseLoader, RateLimitMixin, URLProcessingMixin):
                                 for element in page.locator(selector).all():
                                     if element.is_visible():
                                         element.evaluate('element => element.remove()')
-                            page.evaluate(_UNWRAP_EXTRA_MAINS)
-                            text = self._extract_html(page.content())
+                            text = page.evaluate(_RENDERED_PAGE_TEXT)
                             page.unroute_all(behavior='ignoreErrors')
                             metadata = {'source': url}
                             yield Document(page_content=text, metadata=metadata)
@@ -1035,8 +1036,7 @@ class SafePlaywrightURLLoader(BaseLoader, RateLimitMixin, URLProcessingMixin):
                                 for element in await page.locator(selector).all():
                                     if await element.is_visible():
                                         await element.evaluate('element => element.remove()')
-                            await page.evaluate(_UNWRAP_EXTRA_MAINS)
-                            text = await asyncio.to_thread(self._extract_html, await page.content())
+                            text = await page.evaluate(_RENDERED_PAGE_TEXT)
                             await page.unroute_all(behavior='ignoreErrors')
                             metadata = {'source': url}
                             yield Document(page_content=text, metadata=metadata)
@@ -1152,6 +1152,11 @@ class SafeWebBaseLoader(BaseLoader):
 
         parser = 'xml' if url.endswith('.xml') else self.default_parser
         soup = BeautifulSoup(html, parser, **self.bs_kwargs)
+        # get_text runs adjacent table cells together
+        for cell in soup.find_all(['td', 'th']):
+            cell.append('\t')
+        for tag in soup.find_all(['caption', 'tr']):
+            tag.append('\n')
         return Document(
             page_content=soup.get_text(**self.bs_get_text_kwargs),
             metadata=extract_metadata(soup, url),

@@ -17,8 +17,10 @@
 	import AdvancedParams from '$lib/components/chat/Settings/Advanced/AdvancedParams.svelte';
 	import Capabilities from '$lib/components/workspace/Models/Capabilities.svelte';
 	import ToolsSelector from '$lib/components/workspace/Models/ToolsSelector.svelte';
+	import MachineSelector from '$lib/components/workspace/Models/MachineSelector.svelte';
 	import LanguageModeSelect from '$lib/components/common/LanguageModeSelect.svelte';
 	import LocalizedPromptSuggestions from '$lib/components/workspace/Models/LocalizedPromptSuggestions.svelte';
+	import { metaMachineIdOf } from '$lib/utils/machines';
 
 	export let initHandler = () => {};
 	export let dirty = false;
@@ -34,6 +36,7 @@
 	let defaultCapabilities = {};
 	let defaultFeatureIds = [];
 	let toolIds = [];
+	let machineId = '';
 	let defaultParams = {};
 	let builtinTools = {};
 	let promptSuggestions = [];
@@ -45,6 +48,8 @@
 	$: configuredParams = Object.entries(defaultParams ?? {}).filter(
 		([_, value]) => value !== null && value !== '' && value !== undefined
 	);
+	$: hasMachine =
+		$appConfig?.features?.enable_machines || $appConfig?.features?.enable_direct_integrations;
 	$: enabledCapabilities = Object.entries(defaultCapabilities ?? {}).filter(([_, value]) => value);
 	$: translatedPromptLocales = Object.entries(promptSuggestionsI18n ?? {})
 		.filter(([_, value]) => Array.isArray(value?.suggestion_prompts))
@@ -56,6 +61,7 @@
 			defaultCapabilities,
 			defaultFeatureIds,
 			toolIds,
+			machineId,
 			defaultParams: Object.fromEntries(configuredParams),
 			builtinTools,
 			promptSuggestions: useDefaultPromptSuggestions
@@ -69,7 +75,7 @@
 		dirty = savedSnapshot !== '' && getSnapshot() !== savedSnapshot;
 	};
 
-	$: (toolIds, updateDirty());
+	$: (toolIds, machineId, updateDirty());
 
 	const resetPromptSuggestions = () => {
 		useDefaultPromptSuggestions = true;
@@ -87,11 +93,13 @@
 			defaultFeatureIds = savedMeta.defaultFeatureIds ?? [];
 			builtinTools = savedMeta.builtinTools ?? {};
 			toolIds = savedMeta.toolIds ?? [];
+			machineId = metaMachineIdOf(savedMeta) ?? '';
 		} else {
 			defaultCapabilities = { ...DEFAULT_CAPABILITIES };
 			defaultFeatureIds = [];
 			builtinTools = {};
 			toolIds = [];
+			machineId = '';
 		}
 
 		await tools.set((await getTools(localStorage.token).catch(() => null)) ?? []);
@@ -118,7 +126,8 @@
 			capabilities: defaultCapabilities,
 			...(defaultFeatureIds.length > 0 ? { defaultFeatureIds } : {}),
 			...(Object.keys(builtinTools).length > 0 ? { builtinTools } : {}),
-			...(toolIds.length > 0 ? { toolIds } : {})
+			...(toolIds.length > 0 ? { toolIds } : {}),
+			...(machineId ? { machineId } : {})
 		};
 
 		config = await getModelsConfig(localStorage.token);
@@ -164,7 +173,7 @@
 
 <div class="shrink-0 -mx-1">
 	<button
-		class="flex w-full items-center justify-between gap-2 rounded-md px-1 py-1.5 text-left text-xs font-normal text-gray-600 focus-visible:outline focus-visible:outline-2 dark:text-gray-400"
+		class="flex w-full items-center justify-between gap-2 rounded-md px-1 py-1.5 text-start text-xs font-normal text-base-600 focus-visible:outline focus-visible:outline-2 dark:text-base-400"
 		type="button"
 		aria-expanded={expanded}
 		on:click={() => (expanded = !expanded)}
@@ -176,25 +185,25 @@
 			)}
 		/>
 		<ChevronRight
-			className={`size-3 text-gray-400 transition-transform ${expanded ? 'rotate-90' : ''}`}
+			className={`size-3 text-base-400 transition-transform ${expanded ? 'rotate-90' : ''}`}
 		/>
 	</button>
 
 	{#if expanded}
 		{#if loading}
-			<div class="py-1 text-xs text-gray-400 dark:text-gray-600">{$i18n.t('Loading...')}</div>
+			<div class="py-1 text-xs text-base-500 dark:text-base-400">{$i18n.t('Loading...')}</div>
 		{:else}
-			<div class="space-y-0 pl-3">
+			<div class="space-y-0 ps-3">
 				<div>
 					<button
-						class="flex w-full items-center justify-between gap-2 rounded-md px-1 py-1.5 text-left font-normal focus-visible:outline focus-visible:outline-2"
+						class="flex w-full items-center justify-between gap-2 rounded-md px-1 py-1.5 text-start font-normal focus-visible:outline focus-visible:outline-2"
 						type="button"
 						aria-expanded={showCapabilities}
 						on:click={() => {
 							showCapabilities = !showCapabilities;
 						}}
 					>
-						<span class="text-xs text-gray-600 dark:text-gray-400">
+						<span class="text-xs text-base-800 dark:text-base-200">
 							<ModelSettingsLabel
 								label={$i18n.t('settings.admin.models.defaults.modelCapabilities.label')}
 								description={$i18n.t(
@@ -203,13 +212,13 @@
 							/>
 						</span>
 						<ChevronRight
-							className={`size-3 text-gray-400 transition-transform ${showCapabilities ? 'rotate-90' : ''}`}
+							className={`size-3 text-base-400 transition-transform ${showCapabilities ? 'rotate-90' : ''}`}
 						/>
 					</button>
 
 					{#if showCapabilities}
 						<div
-							class="max-h-[24rem] overflow-y-auto pb-2 pl-3 pr-1 scrollbar-hover"
+							class="max-h-[24rem] overflow-y-auto pb-2 ps-3 pe-1 scrollbar-hover"
 							on:click={updateDirty}
 							on:change={updateDirty}
 						>
@@ -225,16 +234,25 @@
 
 				<ToolsSelector bind:selectedToolIds={toolIds} tools={$tools ?? []} />
 
+				{#if defaultCapabilities.terminal && hasMachine}
+					<MachineSelector
+						bind:machineId
+						description={$i18n.t(
+							'Choose the machine selected by default for chats with models that do not set their own.'
+						)}
+					/>
+				{/if}
+
 				<div>
 					<button
-						class="flex w-full items-center justify-between gap-2 rounded-md px-1 py-1.5 text-left font-normal focus-visible:outline focus-visible:outline-2"
+						class="flex w-full items-center justify-between gap-2 rounded-md px-1 py-1.5 text-start font-normal focus-visible:outline focus-visible:outline-2"
 						type="button"
 						aria-expanded={showParameters}
 						on:click={() => {
 							showParameters = !showParameters;
 						}}
 					>
-						<span class="text-xs text-gray-600 dark:text-gray-400">
+						<span class="text-xs text-base-800 dark:text-base-200">
 							<ModelSettingsLabel
 								label={$i18n.t('settings.admin.models.defaults.modelParameters.label')}
 								description={$i18n.t(
@@ -243,13 +261,13 @@
 							/>
 						</span>
 						<ChevronRight
-							className={`size-3 text-gray-400 transition-transform ${showParameters ? 'rotate-90' : ''}`}
+							className={`size-3 text-base-400 transition-transform ${showParameters ? 'rotate-90' : ''}`}
 						/>
 					</button>
 
 					{#if showParameters}
 						<div
-							class="max-h-[24rem] overflow-y-auto pb-2 pl-3 pr-1 scrollbar-hover"
+							class="max-h-[24rem] overflow-y-auto pb-2 ps-3 pe-1 scrollbar-hover"
 							on:click={updateDirty}
 							on:change={updateDirty}
 							on:input={updateDirty}
@@ -261,14 +279,14 @@
 
 				<div>
 					<button
-						class="flex w-full items-center justify-between gap-2 rounded-md px-1 py-1.5 text-left font-normal focus-visible:outline focus-visible:outline-2"
+						class="flex w-full items-center justify-between gap-2 rounded-md px-1 py-1.5 text-start font-normal focus-visible:outline focus-visible:outline-2"
 						type="button"
 						aria-expanded={showPromptSuggestions}
 						on:click={() => {
 							showPromptSuggestions = !showPromptSuggestions;
 						}}
 					>
-						<span class="text-xs text-gray-600 dark:text-gray-400">
+						<span class="text-xs text-base-800 dark:text-base-200">
 							<ModelSettingsLabel
 								label={$i18n.t('settings.admin.models.defaults.promptSuggestions.label')}
 								description={$i18n.t(
@@ -277,13 +295,13 @@
 							/>
 						</span>
 						<ChevronRight
-							className={`size-3 text-gray-400 transition-transform ${showPromptSuggestions ? 'rotate-90' : ''}`}
+							className={`size-3 text-base-400 transition-transform ${showPromptSuggestions ? 'rotate-90' : ''}`}
 						/>
 					</button>
 
 					{#if showPromptSuggestions}
 						<div
-							class="max-h-[24rem] space-y-2 overflow-y-auto pb-2 pl-3 pr-1 scrollbar-hover"
+							class="max-h-[24rem] space-y-2 overflow-y-auto pb-2 ps-3 pe-1 scrollbar-hover"
 							on:click={updateDirty}
 							on:change={updateDirty}
 							on:input={updateDirty}
@@ -302,7 +320,7 @@
 									{#if !editingLocale && !useDefaultPromptSuggestions}
 										<button
 											type="button"
-											class="shrink-0 px-1 py-0.5 text-xs text-gray-500 transition hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200"
+											class="shrink-0 px-1 py-0.5 text-xs text-base-500 transition hover:text-base-700 dark:text-base-400 dark:hover:text-base-200"
 											on:click={resetPromptSuggestions}
 										>
 											{$i18n.t('Reset to Defaults')}

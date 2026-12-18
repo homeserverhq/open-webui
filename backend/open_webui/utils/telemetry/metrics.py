@@ -61,7 +61,7 @@ logger = logging.getLogger(__name__)
 def _count_total_users(db_engine: Engine) -> Optional[int]:
     """Return the total number of registered users (sync)."""
     with Session(db_engine) as session:
-        return session.execute(select(func.count()).select_from(User)).scalar()
+        return session.execute(select(func.count()).select_from(User).filter(User.archived_at.is_(None))).scalar()
 
 
 def _count_active_users(db_engine: Engine) -> Optional[int]:
@@ -69,7 +69,9 @@ def _count_active_users(db_engine: Engine) -> Optional[int]:
     three_minutes_ago = int(time.time()) - 180
     with Session(db_engine) as session:
         return session.execute(
-            select(func.count()).select_from(User).filter(User.last_active_at >= three_minutes_ago)
+            select(func.count())
+            .select_from(User)
+            .filter(User.archived_at.is_(None), User.last_active_at >= three_minutes_ago)
         ).scalar()
 
 
@@ -79,17 +81,19 @@ def _count_users_active_today(db_engine: Engine) -> Optional[int]:
     today_midnight = now - (now % 86400)
     with Session(db_engine) as session:
         return session.execute(
-            select(func.count()).select_from(User).filter(User.last_active_at > today_midnight)
+            select(func.count())
+            .select_from(User)
+            .filter(User.archived_at.is_(None), User.last_active_at > today_midnight)
         ).scalar()
 
 
 def _build_meter_provider(resource: Resource) -> MeterProvider:
     """Return a configured MeterProvider."""
-    headers = []
+    headers = {}
     if OTEL_METRICS_BASIC_AUTH_USERNAME and OTEL_METRICS_BASIC_AUTH_PASSWORD:
         auth_string = f'{OTEL_METRICS_BASIC_AUTH_USERNAME}:{OTEL_METRICS_BASIC_AUTH_PASSWORD}'
         auth_header = b64encode(auth_string.encode()).decode()
-        headers = [('authorization', f'Basic {auth_header}')]
+        headers = {'authorization': f'Basic {auth_header}'}
 
     # Periodic reader pushes metrics over OTLP/gRPC to collector
     if OTEL_METRICS_OTLP_SPAN_EXPORTER == 'http':
@@ -236,7 +240,9 @@ def setup_metrics(app: FastAPI, resource: Resource, db_engine: Engine) -> None:
 
             # Route template e.g. "/items/{item_id}" instead of real path.
             route = request.scope.get('route')
-            route_path = getattr(route, 'path', None)
+            # FastAPI 0.137+ keeps the include_router prefix only on the selected route context.
+            route_context = request.scope.get('fastapi', {}).get('effective_route_context')
+            route_path = getattr(route_context or route, 'path', None)
 
             attrs: Dict[str, str | int] = {
                 'http.method': request.method,

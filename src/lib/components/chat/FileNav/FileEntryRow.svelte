@@ -3,13 +3,15 @@
 </script>
 
 <script lang="ts">
+	import type { MachineTarget } from '$lib/apis/machines';
+	export let target: MachineTarget | null = null;
 	import { toast } from 'svelte-sonner';
 	import { LinkPreview } from 'bits-ui';
 	import { mobile, settings } from '$lib/stores';
 	import { getContext, tick, onDestroy } from 'svelte';
 	import { copyToClipboard, formatFileSize } from '$lib/utils';
-	import { listFiles, type FileEntry } from '$lib/apis/terminal';
-	import type { GitFile } from '$lib/apis/terminal/git';
+	import { listFiles, type FileEntry } from '$lib/apis/machines';
+	import type { GitFile } from '$lib/apis/machines/git';
 
 	import Dropdown from '$lib/components/common/Dropdown.svelte';
 	import DropdownMenu from '$lib/components/common/DropdownMenu.svelte';
@@ -18,7 +20,7 @@
 	import Icon from './Icon.svelte';
 	import FolderOpen from '$lib/components/icons/FolderOpen.svelte';
 
-	export let dragType = 'application/x-terminal-file-move';
+	export let dragType = 'application/x-machine-file-move';
 	export let dragContext = '';
 	export let variant: 'terminal' | 'workspace' = 'terminal';
 	export let viewMode: 'grid' | 'list' = 'list';
@@ -73,10 +75,10 @@
 			)[gitFile.status] ?? {
 				char: '?',
 				label: $i18n.t('Changed'),
-				color: 'text-gray-700 dark:text-gray-300'
+				color: 'text-base-700 dark:text-base-300'
 			})
 		: null;
-	$: nameColor = gitDecoration?.color ?? 'text-gray-800 dark:text-gray-200';
+	$: nameColor = gitDecoration?.color ?? 'text-base-800 dark:text-base-200';
 	$: gitLabel =
 		gitDecoration && gitFile
 			? `${entry.type === 'directory' ? $i18n.t('Contains {{status}}', { status: gitDecoration.label }) : gitDecoration.label} · ${[
@@ -93,9 +95,7 @@
 	export let expanded = false;
 	export let loadingChildren = false;
 	export let folderContentsVersion = 0;
-	export let terminalUrl: string = '';
-	export let terminalKey: string = '';
-	export let terminalSessionId: string | undefined = undefined;
+	export let machineSessionId: string | undefined = undefined;
 
 	export let onOpen: (entry: FileEntry) => void = () => {};
 	export let onDragStart: ((event: DragEvent, path: string) => void) | null = null;
@@ -136,8 +136,8 @@
 	$: canMutate = parentWritable && writable;
 	$: menuItemClass =
 		variant === 'workspace'
-			? 'select-none flex h-[1.6875rem] w-full cursor-pointer items-center gap-2 rounded-xl bg-transparent px-2 text-xs hover:text-gray-900 dark:hover:text-gray-100'
-			: 'select-none flex h-7 w-full items-center gap-2 rounded-lg px-2 text-xs hover:bg-gray-50/40 dark:hover:bg-white/4 transition';
+			? 'select-none flex h-[1.6875rem] w-full cursor-pointer items-center gap-2 rounded-xl bg-transparent px-2 text-xs hover:text-base-900 dark:hover:text-base-100'
+			: 'select-none flex h-7 w-full items-center gap-2 rounded-lg px-2 text-xs hover:bg-base-50/40 dark:hover:bg-base-0/4 transition';
 	$: rowIndent = `${8 + depth * 16}px`;
 	const fitGridName = (node: HTMLElement, name: string) => {
 		const fit = () => {
@@ -191,7 +191,7 @@
 	const closeHoverPreview = () => (openPreview = false);
 	$: hoverDisabled =
 		entry.type !== 'file' ||
-		!terminalUrl ||
+		!target?.baseUrl ||
 		$mobile ||
 		renaming ||
 		menuOpen ||
@@ -219,17 +219,15 @@
 				: $i18n.t('{{count}} items', { count: folderItemCount });
 	const observeFolderContents = (node: Element) => {
 		folderItemCount = null;
-		if (!terminalUrl) return;
+		if (!target?.baseUrl) return;
 		let disposed = false;
-		const url = terminalUrl;
-		const key = terminalKey;
-		const session = terminalSessionId;
+		const capturedTarget = target;
 		const path = directoryPath;
 		const observer = new IntersectionObserver((observations) => {
 			if (!observations.some((observation) => observation.isIntersecting)) return;
 			observer.disconnect();
 			// Only inspect visible folders; failed reads leave their contents unknown.
-			void listFiles(url, key, path, session).then((result) => {
+			void listFiles(capturedTarget!, path).then((result) => {
 				if (!disposed && result)
 					folderItemCount = result.entries.filter(
 						(item) => showHidden || !item.name.startsWith('.')
@@ -470,10 +468,10 @@
 			{selected || active
 			? viewMode === 'grid'
 				? 'bg-blue-50 dark:bg-blue-500/15'
-				: 'bg-gray-100 dark:bg-white/8'
+				: 'bg-base-100 dark:bg-base-0/8'
 			: viewMode === 'grid'
 				? ''
-				: 'hover:bg-gray-100 dark:hover:bg-white/10'}
+				: 'hover:bg-base-100 dark:hover:bg-base-0/10'}
 			{dragOverFolder ? 'bg-blue-50 dark:bg-blue-500/15 ring-2 ring-blue-500/60 ring-inset' : ''}"
 		role="presentation"
 		on:dragover={(e) => {
@@ -528,20 +526,20 @@
 		{:else if viewMode === 'list' && entry.type === 'directory'}
 			<button
 				type="button"
-				class="mr-1.5 flex w-3 shrink-0 items-center self-stretch justify-center text-gray-400 dark:text-gray-600 hover:text-gray-600 dark:hover:text-gray-400"
-				style="margin-left: {rowIndent};"
+				class="me-1.5 flex w-3 shrink-0 items-center self-stretch justify-center text-base-400 dark:text-base-600 hover:text-base-600 dark:hover:text-base-400"
+				style="margin-inline-start: {rowIndent};"
 				on:click|stopPropagation={() => onToggleExpand(directoryPath)}
 				aria-label={expanded ? $i18n.t('Collapse') : $i18n.t('Expand')}
 			>
 				<Icon
 					name={expanded ? 'chevron-down' : 'chevron-right'}
-					size={12}
 					strokeWidth={1.5}
-					class={loadingChildren ? 'animate-pulse' : ''}
+					class="size-3 {loadingChildren ? 'animate-pulse' : ''}"
 				/>
 			</button>
 		{:else if viewMode === 'list'}
-			<span class="mr-1.5 w-3 shrink-0 self-stretch" style="margin-left: {rowIndent};"></span>
+			<span class="me-1.5 w-3 shrink-0 self-stretch" style="margin-inline-start: {rowIndent};"
+			></span>
 		{/if}
 
 		{#if selectionMode || selected}
@@ -550,14 +548,14 @@
 				role="checkbox"
 				aria-checked={selected}
 				aria-label={$i18n.t('Select {{name}}', { name: entry.name })}
-				class="mr-1.5 flex size-3 shrink-0 items-center justify-center rounded-[3px] border transition-colors {selected
-					? 'bg-gray-100 border-gray-400 text-gray-700 dark:bg-gray-700 dark:border-gray-500 dark:text-gray-200'
-					: 'border-gray-300 dark:border-gray-600'} {viewMode === 'grid'
-					? 'absolute top-1.5 left-1.5 z-10 !mr-0'
+				class="me-1.5 flex size-3 shrink-0 items-center justify-center rounded-[3px] border transition-colors {selected
+					? 'bg-base-100 border-base-400 text-base-700 dark:bg-base-700 dark:border-base-500 dark:text-base-200'
+					: 'border-base-300 dark:border-base-600'} {viewMode === 'grid'
+					? 'absolute top-1.5 start-1.5 z-10 !me-0'
 					: ''}"
 				on:click|stopPropagation={(event) => onSelect(entry, event, entryPath, rowIndex)}
 			>
-				{#if selected}<Icon name="check" size={8} strokeWidth={2} />{/if}
+				{#if selected}<Icon name="check" class="size-2" strokeWidth={2} />{/if}
 			</button>
 		{/if}
 
@@ -575,7 +573,7 @@
 						class="flex min-w-0 flex-1 items-center rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 {viewMode ===
 						'grid'
 							? 'h-24 flex-col gap-0.5 px-1 py-2 text-center'
-							: 'gap-1.5 py-1.5 pr-2 text-left'}"
+							: 'gap-1.5 py-1.5 pe-2 text-start'}"
 						title={viewMode === 'grid' || hoverDisabled ? entry.name : undefined}
 						aria-label={viewMode === 'grid' ? entry.name : undefined}
 						draggable={canMutate || (entry.type === 'file' && onDragStart !== null)}
@@ -629,23 +627,16 @@
 							{#if entry.type === 'directory'}
 								<Icon
 									name={expanded ? 'chevron-down' : 'chevron-right'}
-									size={12}
+									class="size-3"
 									strokeWidth={1.5}
 								/>
 							{:else}<span class="w-3 shrink-0"></span>{/if}
 						{/if}
 						{#if viewMode === 'list'}
-							<FileTypeIcon name={entry.name} type={entry.type} size={14} />
+							<FileTypeIcon name={entry.name} type={entry.type} />
 						{:else}
-							{#key JSON.stringify( [terminalUrl, terminalKey, terminalSessionId, entryPath, entry.modified, entry.size] )}
-								<FileGridIcon
-									{entry}
-									path={entryPath}
-									{terminalUrl}
-									{terminalKey}
-									sessionId={terminalSessionId}
-									itemCount={folderItemCount}
-								/>
+							{#key JSON.stringify( [target?.baseUrl, target?.key, machineSessionId, entryPath, entry.modified, entry.size] )}
+								<FileGridIcon {entry} path={entryPath} {target} itemCount={folderItemCount} />
 							{/key}
 						{/if}
 						{#if renaming}
@@ -654,13 +645,14 @@
 								aria-label={$i18n.t('Rename')}
 								bind:this={renameInput}
 								bind:value={renameValue}
-								class="flex-1 text-xs bg-transparent outline-hidden text-gray-800 dark:text-gray-200 min-w-0 {variant ===
+								class="flex-1 text-xs bg-transparent outline-hidden text-base-800 dark:text-base-200 min-w-0 {variant ===
 								'workspace'
 									? 'h-4 p-0 leading-4'
 									: 'py-0.5'} {viewMode === 'grid'
 									? 'w-full flex-none text-center ring-1 ring-blue-500 rounded'
 									: ''}"
 								on:keydown={(e) => {
+									if (e.isComposing || e.keyCode === 229) return;
 									if (e.key === 'Enter') {
 										e.preventDefault();
 										submitRename();
@@ -691,11 +683,11 @@
 							{@render gitBadge()}
 						{/if}
 						{#if !writable && !renaming && variant !== 'workspace' && viewMode !== 'grid'}
-							<span class="text-[0.625rem] text-gray-400 shrink-0">{$i18n.t('Read-only')}</span>
+							<span class="text-[0.625rem] text-base-400 shrink-0">{$i18n.t('Read-only')}</span>
 						{/if}
 						{#if viewMode === 'grid' && !renaming}
 							<span
-								class="flex w-full min-w-0 shrink-0 items-center justify-center gap-1 text-[11px] leading-3.5 text-gray-500 dark:text-gray-400"
+								class="flex w-full min-w-0 shrink-0 items-center justify-center gap-1 text-[11px] leading-3.5 text-base-500 dark:text-base-400"
 							>
 								{@render gitBadge()}
 								{#if entry.type === 'directory'}
@@ -707,26 +699,26 @@
 								{/if}
 								{#if !writable && variant !== 'workspace'}
 									<span title={$i18n.t('Read-only')} aria-label={$i18n.t('Read-only')}
-										><Icon name="lock" size={10} strokeWidth={1.5} /></span
+										><Icon name="lock" class="size-2.5" strokeWidth={1.5} /></span
 									>
 								{/if}
 							</span>
 						{:else if entry.type === 'file' && entry.size !== undefined && !renaming}
 							{#if showDate && entryDate != null}
-								<span class="text-[0.625rem] text-gray-400 shrink-0"
+								<span class="text-[0.625rem] text-base-400 shrink-0"
 									>{formatRelativeTime(entryDate)}</span
 								>
 							{/if}
-							<span class="text-xs text-gray-400 shrink-0">{formatFileSize(entry.size)}</span>
+							<span class="text-xs text-base-400 shrink-0">{formatFileSize(entry.size)}</span>
 						{:else if entry.type === 'directory' && !renaming}
 							{#if showDate && entryDate != null}
-								<span class="text-[0.625rem] text-gray-400 shrink-0"
+								<span class="text-[0.625rem] text-base-400 shrink-0"
 									>{formatRelativeTime(entryDate)}</span
 								>
 							{/if}
-							{#if terminalUrl}
+							{#if target?.baseUrl}
 								{#key folderContentsVersion}
-									<span use:observeFolderContents class="text-xs text-gray-400 shrink-0"
+									<span use:observeFolderContents class="text-xs text-base-400 shrink-0"
 										>{folderCountLabel}</span
 									>
 								{/key}
@@ -735,16 +727,15 @@
 					</button>
 				{/snippet}
 			</LinkPreview.Trigger>
-			{#if openPreview}
-				{#key JSON.stringify( [terminalUrl, terminalKey, terminalSessionId, entryPath, entry.modified, entry.size] )}
+			{#if openPreview && target}
+				{#key JSON.stringify( [target?.baseUrl, target?.key, machineSessionId, entryPath, entry.modified, entry.size] )}
 					{#await import('./FileHoverPreview.svelte') then { default: FileHoverPreview }}
 						<FileHoverPreview
 							{entry}
 							sideOffset={viewMode === 'grid' ? 4 : 12}
 							path={entryPath}
-							{terminalUrl}
-							{terminalKey}
-							sessionId={terminalSessionId}
+							{target}
+							sessionId={machineSessionId}
 						/>
 					{/await}
 				{/key}
@@ -756,15 +747,15 @@
 				type="button"
 				class="shrink-0 flex {($settings?.highContrastMode ?? false)
 					? 'h-6 w-6'
-					: 'h-5 w-5'} items-center justify-center mr-1 rounded transition
-					text-gray-400 hover:text-gray-600 dark:text-gray-500 dark:hover:text-gray-400
-					hover:bg-gray-50/40 dark:hover:bg-white/4 {viewMode === 'grid'
+					: 'h-5 w-5'} items-center justify-center me-1 rounded transition
+					text-base-400 hover:text-base-600 dark:text-base-500 dark:hover:text-base-400
+					hover:bg-base-50/40 dark:hover:bg-base-0/4 {viewMode === 'grid'
 					? 'absolute left-[calc(50%_+_16px)] -top-[3px] !m-0 !h-6 !w-6 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 max-md:opacity-100'
 					: ''}"
 				style:opacity={viewMode === 'grid' && menuOpen ? 1 : undefined}
 				aria-label={$i18n.t('More')}
 			>
-				<Icon name="three-dots" size={12} strokeWidth={1.4} />
+				<Icon name="three-dots" class="size-3" strokeWidth={1.4} />
 			</button>
 
 			<div slot="content">
@@ -780,7 +771,7 @@
 								onNewFolder?.(directoryPath);
 							}}
 						>
-							<Icon name="folder-plus" size={14} strokeWidth={1.5} />
+							<Icon name="folder-plus" class="size-3.5" strokeWidth={1.5} />
 							<div class="flex items-center">{$i18n.t('New Folder')}</div>
 						</button>
 					{/if}
@@ -795,12 +786,12 @@
 								onNewFile?.(directoryPath);
 							}}
 						>
-							<Icon name="file-plus" size={14} strokeWidth={1.5} />
+							<Icon name="file-plus" class="size-3.5" strokeWidth={1.5} />
 							<div class="flex items-center">{$i18n.t('New File')}</div>
 						</button>
 					{/if}
 					{#if entry.type === 'directory' && (onNewFolder || onNewFile)}
-						<div class="my-1 border-t border-gray-100 dark:border-white/10" role="separator"></div>
+						<div class="my-1 border-t border-base-100 dark:border-base-0/10" role="separator"></div>
 					{/if}
 					{#if variant !== 'workspace' || entry.type !== 'directory'}
 						<button
@@ -815,7 +806,7 @@
 							{#if entry.type === 'directory'}
 								<FolderOpen className="size-3.5 shrink-0" />
 							{:else}
-								<Icon name="eye" size={14} strokeWidth={1.5} />
+								<Icon name="eye" class="size-3.5" strokeWidth={1.5} />
 							{/if}
 							<div class="flex items-center">
 								{entry.type === 'directory' ? $i18n.t('Open Folder') : $i18n.t('Open')}
@@ -831,7 +822,7 @@
 								onSelectForComparison?.();
 							}}
 						>
-							<Icon name="page" size={14} strokeWidth={1.5} /><span
+							<Icon name="page" class="size-3.5" strokeWidth={1.5} /><span
 								>{$i18n.t('Select for Compare')}</span
 							>
 						</button>
@@ -845,7 +836,7 @@
 									onCompareWithSelected?.();
 								}}
 							>
-								<Icon name="split-horizontal" size={14} strokeWidth={1.5} /><span
+								<Icon name="split-horizontal" class="size-3.5" strokeWidth={1.5} /><span
 									>{$i18n.t('Compare with Selected')}</span
 								>
 							</button>
@@ -864,7 +855,7 @@
 							>
 								<Icon
 									name={expanded ? 'chevron-down' : 'chevron-right'}
-									size={14}
+									class="size-3.5"
 									strokeWidth={1.5}
 								/>
 								<div class="flex items-center">
@@ -882,7 +873,7 @@
 								onDownload(entryPath);
 							}}
 						>
-							<Icon name="download-tray" size={14} strokeWidth={1.5} />
+							<Icon name="download-tray" class="size-3.5" strokeWidth={1.5} />
 							<div class="flex items-center">{$i18n.t('Download')}</div>
 						</button>
 					{/if}
@@ -898,7 +889,7 @@
 							}
 						}}
 					>
-						<Icon name="copy" size={14} strokeWidth={1.5} />
+						<Icon name="copy" class="size-3.5" strokeWidth={1.5} />
 						<div class="flex items-center">{$i18n.t('Copy Path')}</div>
 					</button>
 
@@ -913,7 +904,7 @@
 							startRename();
 						}}
 					>
-						<Icon name="pencil" size={14} strokeWidth={1.5} />
+						<Icon name="pencil" class="size-3.5" strokeWidth={1.5} />
 						<div class="flex items-center">{$i18n.t('Rename')}</div>
 					</button>
 
@@ -928,7 +919,7 @@
 							onDelete(entryPath.replace(/\/$/, ''), entry.name);
 						}}
 					>
-						<Icon name="trash" size={14} strokeWidth={1.5} />
+						<Icon name="trash" class="size-3.5" strokeWidth={1.5} />
 						<div class="flex items-center">{$i18n.t('Delete')}</div>
 					</button>
 				</DropdownMenu>

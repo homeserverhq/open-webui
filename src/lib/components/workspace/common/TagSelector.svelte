@@ -13,9 +13,9 @@
 	export let align = 'start';
 	export let onChange: (value: string) => void = () => {};
 	export let triggerClass =
-		'relative h-8 w-full flex items-center gap-0.5 px-1.5 py-1.5 bg-transparent rounded-xl text-[0.8125rem] font-normal text-gray-700 transition hover:text-gray-900 dark:text-gray-200 dark:hover:text-gray-100';
+		'relative h-8 w-full flex items-center gap-0.5 px-1.5 py-1.5 bg-transparent rounded-xl text-[0.8125rem] font-normal text-base-700 transition hover:text-base-900 dark:text-base-200 dark:hover:text-base-100';
 	export let itemClass =
-		'flex h-[1.6875rem] w-full cursor-pointer items-center gap-2 rounded-xl bg-transparent px-2 text-[0.8125rem] capitalize hover:bg-gray-50/40 hover:text-gray-900 dark:hover:bg-gray-800/40 dark:hover:text-gray-100';
+		'flex h-[1.6875rem] w-full cursor-pointer items-center gap-2 rounded-xl bg-transparent px-2 text-[0.8125rem] capitalize hover:bg-base-50/40 hover:text-base-900 dark:hover:bg-base-800/40 dark:hover:text-base-100';
 	export let contentClass = 'min-w-[10.625rem]';
 
 	export let items = [];
@@ -33,7 +33,7 @@
 >
 	<svelte:fragment slot="trigger" let:selectedLabel>
 		<div
-			class="inline-flex h-input min-w-0 flex-1 outline-hidden bg-transparent truncate placeholder-gray-400 focus:outline-hidden capitalize"
+			class="inline-flex h-input min-w-0 flex-1 outline-hidden bg-transparent truncate placeholder-base-400 focus:outline-hidden capitalize"
 		>
 			{#if value}
 				{selectedLabel}
@@ -51,7 +51,7 @@
 
 	<svelte:fragment slot="item" let:item let:selected>
 		{item.label.length > 32 ? `${item.label.slice(0, 32)}...` : item.label}
-		<div class="ml-auto {selected ? '' : 'invisible'}">
+		<div class="ms-auto {selected ? '' : 'invisible'}">
 			<Check />
 		</div>
 	</svelte:fragment>
@@ -59,7 +59,7 @@
 
 {#if value}
 	<button
-		class="focus-ring relative -ml-[1.375rem] mr-1.5 self-center rounded-sm outline-none"
+		class="focus-ring relative -ms-[1.375rem] me-1.5 self-center rounded-sm outline-none"
 		type="button"
 		aria-label={$i18n.t('Clear filters')}
 		on:click={() => {
@@ -74,7 +74,7 @@
 <!-- <button
 	class="min-w-fit outline-none p-1.5 {selectedTag === ''
 		? ''
-		: 'text-gray-300 dark:text-gray-600 hover:text-gray-700 dark:hover:text-white'} transition capitalize"
+		: 'text-base-300 dark:text-base-600 hover:text-base-700 dark:hover:text-base-0'} transition capitalize"
 	on:click={() => {
 		selectedTag = '';
 	}}
@@ -85,7 +85,7 @@
 <button
 	class="min-w-fit outline-none p-1.5 {selectedTag === ''
 		? ''
-		: 'text-gray-300 dark:text-gray-600 hover:text-gray-700 dark:hover:text-white'} transition capitalize"
+		: 'text-base-300 dark:text-base-600 hover:text-base-700 dark:hover:text-base-0'} transition capitalize"
 	on:click={() => {
 		selectedTag = '';
 	}}
@@ -96,7 +96,7 @@
 <button
 	class="min-w-fit outline-none p-1.5 {selectedTag === ''
 		? ''
-		: 'text-gray-300 dark:text-gray-600 hover:text-gray-700 dark:hover:text-white'} transition capitalize"
+		: 'text-base-300 dark:text-base-600 hover:text-base-700 dark:hover:text-base-0'} transition capitalize"
 	on:click={() => {
 		selectedTag = '';
 	}}

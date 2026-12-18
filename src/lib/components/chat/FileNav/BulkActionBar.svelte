@@ -18,60 +18,60 @@
 	export let onClear: () => void = () => {};
 </script>
 
-<div class="flex h-6 shrink-0 items-center gap-1 pl-3 pr-2">
-	<span class="text-[0.6875rem] font-normal text-gray-600 dark:text-gray-400 flex-1 truncate">
+<div class="flex h-6 shrink-0 items-center gap-1 ps-3 pe-2">
+	<span class="text-[0.6875rem] font-normal text-base-600 dark:text-base-400 flex-1 truncate">
 		{$i18n.t('{{count}} selected', { count })}
 	</span>
 
 	<Tooltip content={$i18n.t('Compare')}>
 		<button
-			class="flex h-5 w-5 items-center justify-center rounded transition-colors duration-100 text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300 disabled:opacity-30"
+			class="flex h-5 w-5 items-center justify-center rounded transition-colors duration-100 text-base-400 dark:text-base-500 hover:text-base-600 dark:hover:text-base-300 disabled:opacity-30"
 			disabled={!canCompare}
 			on:click={onCompare}
 			aria-label={$i18n.t('Compare')}
 		>
-			<Icon name="split-horizontal" size={12} strokeWidth={1.4} />
+			<Icon name="split-horizontal" class="size-3" strokeWidth={1.4} />
 		</button>
 	</Tooltip>
 
 	<Tooltip content={$i18n.t('Select All')}>
 		<button
-			class="flex h-5 w-5 items-center justify-center rounded transition-colors duration-100 text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300"
+			class="flex h-5 w-5 items-center justify-center rounded transition-colors duration-100 text-base-400 dark:text-base-500 hover:text-base-600 dark:hover:text-base-300"
 			on:click={onSelectAll}
 			aria-label={$i18n.t('Select All')}
 		>
-			<Icon name="check" size={12} strokeWidth={1.6} />
+			<Icon name="check" class="size-3" strokeWidth={1.6} />
 		</button>
 	</Tooltip>
 
 	<Tooltip content={$i18n.t('Download')}>
 		<button
-			class="flex h-5 w-5 items-center justify-center rounded transition-colors duration-100 text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300"
+			class="flex h-5 w-5 items-center justify-center rounded transition-colors duration-100 text-base-400 dark:text-base-500 hover:text-base-600 dark:hover:text-base-300"
 			on:click={onDownload}
 			aria-label={$i18n.t('Download')}
 		>
-			<Icon name="download" size={12} strokeWidth={1.4} />
+			<Icon name="download" class="size-3" strokeWidth={1.4} />
 		</button>
 	</Tooltip>
 
 	<Tooltip content={$i18n.t('Delete')}>
 		<button
-			class="flex h-5 w-5 items-center justify-center rounded transition-colors duration-100 text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300 disabled:opacity-30 disabled:hover:text-gray-400"
+			class="flex h-5 w-5 items-center justify-center rounded transition-colors duration-100 text-base-400 dark:text-base-500 hover:text-base-600 dark:hover:text-base-300 disabled:opacity-30 disabled:hover:text-base-400"
 			on:click={onDelete}
 			disabled={!canDelete}
 			aria-label={$i18n.t('Delete')}
 		>
-			<Icon name="trash" size={12} strokeWidth={1.4} />
+			<Icon name="trash" class="size-3" strokeWidth={1.4} />
 		</button>
 	</Tooltip>
 
 	<Tooltip content={$i18n.t('Deselect')}>
 		<button
-			class="flex h-5 w-5 items-center justify-center rounded transition-colors duration-100 text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300"
+			class="flex h-5 w-5 items-center justify-center rounded transition-colors duration-100 text-base-400 dark:text-base-500 hover:text-base-600 dark:hover:text-base-300"
 			on:click={onClear}
 			aria-label={$i18n.t('Deselect')}
 		>
-			<Icon name="xmark" size={12} strokeWidth={1.5} />
+			<Icon name="xmark" class="size-3" strokeWidth={1.5} />
 		</button>
 	</Tooltip>
 </div>

@@ -1,12 +1,17 @@
 <script lang="ts">
-	import type { TerminalContext } from '$lib/types';
-	import type { TerminalConnection } from '$lib/apis/terminal';
-	import { gitRequest, type GitStatus, type GitFile } from '$lib/apis/terminal/git';
+	export let modelId: string | null = null;
+	export let target: MachineTarget | null | undefined = undefined;
+	import { resolveMachineTarget } from '$lib/apis/machines';
+	import { readDroppedFiles, type DroppedEntry } from '$lib/utils/drop';
+	import type { MachineContext } from '$lib/types';
+	import type { MachineTarget } from '$lib/apis/machines';
+	import { gitRequest, type GitStatus, type GitFile } from '$lib/apis/machines/git';
+	import { watchMachineFiles } from '$lib/apis/machines/events';
 	import { reverseGitDiff } from './Messages/diff';
 	import FileGitDiff from './FileNav/FileGitDiff.svelte';
 	import CloneRepository from './FileNav/CloneRepository.svelte';
 	import { gitTreePath, gitTreeStatus } from './FileNav/gitTreeStatus';
-	import { filesystemFile, type FilesystemFile } from '$lib/apis/terminal';
+	import { filesystemFile, type FilesystemFile } from '$lib/apis/machines';
 	import { autoUpdate, computePosition, flip, offset, shift } from '@floating-ui/dom';
 	import ArrowRight from '$lib/components/icons/ArrowRight.svelte';
 	import { toast } from 'svelte-sonner';
@@ -14,39 +19,40 @@
 	import type { Readable } from 'svelte/store';
 	import type { i18n as I18n } from 'i18next';
 	import {
-		terminalServers,
+		machines,
 		settings,
 		showFileNavPath,
 		showFileNavDir,
 		selectedFolder,
-		selectedTerminalId
+		selectedMachineId
 	} from '$lib/stores';
 	import {
 		getCwd,
-		getTerminalFeatures,
+		getMachineFeatures,
 		getFileMatches,
 		listFiles,
 		readFile,
 		downloadFileBlob,
 		downloadFilePreview,
-		archiveFromTerminal,
-		uploadToTerminal,
+		archiveFromMachine,
+		uploadToMachine,
 		createDirectory,
 		deleteEntry,
 		moveEntry,
 		type FileEntry,
-		type TerminalContentMatch,
-		type TerminalFileMatch,
-		type TerminalFileRoot,
-		type TerminalCwd
-	} from '$lib/apis/terminal';
-	import { isSavedChatId, isTemporaryChatId } from '$lib/utils/chatId';
+		type MachineContentMatch,
+		type MachineFileMatch,
+		type MachineFileRoot,
+		type MachineCwd
+	} from '$lib/apis/machines';
+	import { isFolderSessionId, isSavedChatId, isTemporaryChatId } from '$lib/utils/chatId';
 	import { copyToClipboard } from '$lib/utils';
 	import { normalizeDocumentTargetPage } from '$lib/utils/documentPreview';
 
 	import Spinner from '../common/Spinner.svelte';
 	import Tooltip from '../common/Tooltip.svelte';
 	import ConfirmDialog from '../common/ConfirmDialog.svelte';
+	import Dropdown from '../common/Dropdown.svelte';
 	import DropdownMenu from '../common/DropdownMenu.svelte';
 
 	import FileNavToolbar from './FileNav/FileNavToolbar.svelte';
@@ -60,16 +66,19 @@
 	import FileGridIcon from './FileNav/FileGridIcon.svelte';
 	import BulkActionBar from './FileNav/BulkActionBar.svelte';
 	import TerminalDock from './TerminalDock.svelte';
+	import { machineIdOf } from '$lib/utils/machines';
 
-	// Directory and preview state belong to this tab, including its terminal connection.
+	// Directory and preview state belong to this tab, including its machine connection.
 	let savedPath = '/';
 	// savedPath is only a placeholder until a directory has loaded.
 	let savedPathLoaded = false;
 	$: folderDirectory =
-		!onSelectDirectory && !chatId && $selectedFolder?.data?.terminal_id === effectiveTerminalId
+		!onSelectDirectory &&
+		(!chatId || isFolderSessionId(chatId)) &&
+		machineIdOf($selectedFolder?.data) === effectiveMachineId
 			? $selectedFolder.data.working_directory
 			: null;
-	let savedFileRoot: TerminalFileRoot | null = null;
+	let savedFileRoot: MachineFileRoot | null = null;
 	const treeExpandedCache = new Map<string, string[]>();
 	const treeContentsCache = new Map<string, [string, FileEntry[]][]>();
 
@@ -81,7 +90,10 @@
 	export let onViewChange: ((view: any) => void) | null = null;
 	export let onFileSaved: ((content: string) => void) | null = null;
 	let viewRestored = !initialView;
+	let lastView: any = null;
 	export const captureView = () => {
+		// The editor is gone after teardown; a fresh capture would drop its unsaved edit.
+		if (disposed) return lastView;
 		const view =
 			!viewRestored && initialView
 				? initialView
@@ -93,10 +105,11 @@
 						dirty: dirty || saving,
 						scrollTop: viewerRoot?.scrollTop ?? 0
 					};
-		return {
+		lastView = {
 			...view,
 			isHome: homeDirectory !== null && asDirectoryPath(view.directory) === homeDirectory
 		};
+		return lastView;
 	};
 	const restoreView = async () => {
 		if (disposed || viewRestored || !initialView) return;
@@ -124,41 +137,41 @@
 	export let overlay = false;
 	export let active = true;
 	export let gitStatus: GitStatus | null = null;
-	export let gitConnection: TerminalConnection | null = null;
+	export let gitTarget: MachineTarget | null = null;
 	export let gitDiffMode: 'unified' | 'split' = 'unified';
 	export let gitHideWhitespace = false;
-	export let terminalId: string | null = null;
+	export let machineId: string | null = null;
 	export let initialFile: { path: string; page?: number | null } | null = null;
 	export let initialDirectory: string | null = null;
 	export let onSelectDirectory: ((path: string) => void) | null = null;
+	// Rows are costly to draw.
+	let seen = false;
+	$: if (active) seen = true;
 	let showCloneRepository = false;
 	let gitAvailable = false;
 	let cloneSupportVersion = 0;
 	async function checkCloneSupport(
-		terminal: { url: string; key: string } | null,
+		machine: MachineTarget | null,
 		session: string | null,
 		enabled: boolean
 	) {
 		const version = ++cloneSupportVersion;
 		gitAvailable = false;
 		showCloneRepository = false;
-		if (!terminal || !enabled) return;
-		const features = await getTerminalFeatures(
-			{ baseUrl: terminal.url, key: terminal.key },
-			session
-		);
+		if (!machine || !enabled) return;
+		const features = await getMachineFeatures(machine);
 		if (!disposed && version === cloneSupportVersion) gitAvailable = features.git === true;
 	}
-	$: void checkCloneSupport(selectedTerminal, chatId, !!onSelectDirectory);
+	$: void checkCloneSupport(selectedMachine, chatId, !!onSelectDirectory);
 	export let manageFileRequests = true;
 	export let showTerminalDock = true;
 	export let onOpenFile: ((path: string, page?: number | null) => void) | null = null;
 	export let onBrowseDirectory: ((path: string) => void) | null = null;
 	export let onFilesMoved: (() => void) | null = null;
-	$: effectiveTerminalId = terminalId ?? $selectedTerminalId;
+	$: effectiveMachineId = machineId ?? $selectedMachineId;
 
 	export let chatId: string | null = null;
-	export let terminalContext: TerminalContext | null = null;
+	export let machineContext: MachineContext | null = null;
 	export let onAskFile: ((instruction: string, file: FilesystemFile) => Promise<void>) | null =
 		null;
 	let viewerRoot: HTMLDivElement;
@@ -183,7 +196,7 @@
 			computePosition(reference, node, {
 				strategy: 'fixed',
 				placement: anchor instanceof Range ? 'bottom-start' : 'bottom-end',
-				middleware: [offset(6), flip(), shift({ padding: 8 })]
+				middleware: [offset(6), flip({ padding: 8 }), shift({ padding: 8, crossAxis: true })]
 			}).then(({ x, y }) => {
 				node.style.left = `${x}px`;
 				node.style.top = `${y}px`;
@@ -228,8 +241,7 @@
 	export let dirty = false;
 	let diskChanged = false;
 	let overwriteChoice: ((replace: boolean) => void) | null = null;
-	let saveConnection: { url: string; key: string; chatId: string | null; path: string } | null =
-		null;
+	let selectedFileLocation: (MachineTarget & { path: string }) | null = null;
 	let dirtyChoice: {
 		sending: boolean;
 		resolve: (confirmed: boolean) => void;
@@ -266,8 +278,8 @@
 
 	const publishFile = () => {
 		if (!openedFile) return;
-		terminalContext = {
-			terminalId: openedFile.terminal_id!,
+		machineContext = {
+			machineId: machineIdOf(openedFile)!,
 			currentDirectory: currentPath,
 			file: openedFile
 		};
@@ -327,17 +339,17 @@
 		if (
 			!openedFile ||
 			openedFile.path !== target.path ||
-			openedFile.terminal_id !== effectiveTerminalId ||
+			machineIdOf(openedFile) !== effectiveMachineId ||
 			openedFile.session_id !== chatId
 		)
-			throw new Error('The file or terminal changed. Open it again before sending.');
+			throw new Error('The file or machine changed. Open it again before sending.');
 		if (diskChanged)
 			throw new Error('The file changed on disk. Reload and select the content again.');
 		return structuredClone(openedFile);
 	};
 
 	$: {
-		(selectedFile, effectiveTerminalId, chatId);
+		(selectedFile, effectiveMachineId, chatId);
 		fileAsk = null;
 	}
 	$: viewerLabel = selectedExcelSheet
@@ -348,7 +360,7 @@
 	// Preserve translations for the former save notifications during extraction.
 	// $i18n.t('File saved'); $i18n.t('Failed to save file');
 	const saveFile = async (content: string) => {
-		const target = saveConnection;
+		const target = selectedFileLocation;
 		if (
 			diskChanged &&
 			!(await new Promise<boolean>((resolve) => {
@@ -356,22 +368,28 @@
 			}))
 		)
 			throw new Error('Save cancelled.');
-		const current = getTerminal();
-		if (!target || !current || current.url !== target.url || !selectedFileWritable)
+		const current = getMachine();
+		if (
+			!target ||
+			!current ||
+			current.baseUrl !== target.baseUrl ||
+			current.context.modelId !== target.context.modelId ||
+			current.context.chatId !== target.context.chatId ||
+			!selectedFileWritable
+		)
 			throw new Error('File is not writable.');
 		const name = target.path.split('/').pop()!;
 		const dir = target.path.slice(0, target.path.lastIndexOf('/') + 1) || '/';
-		const result = await uploadToTerminal(
-			target.url,
-			current.key,
+		const result = await uploadToMachine(
+			current,
 			dir,
-			new File([content], name, { type: 'text/plain' }),
-			target.chatId ?? undefined
+			new File([content], name, { type: 'text/plain' })
 		);
 		if (!result) throw new Error('Failed to save file. Your changes are still in the editor.');
-		if (saveConnection === target) {
+		if (selectedFileLocation === target) {
 			fileContent = content;
 			diskChanged = false;
+			selectedFileVersion = '';
 		}
 		await tick();
 		onFileSaved?.(content);
@@ -387,7 +405,7 @@
 	let pinnedComparison: ComparisonFile | null = null;
 	let comparison: {
 		files: [ComparisonFile, ComparisonFile];
-		terminal: { url: string; key: string };
+		machine: MachineTarget;
 		chatId: string | null;
 		opener: HTMLElement | null;
 	} | null = null;
@@ -397,10 +415,10 @@
 		size: entry.size
 	});
 	const openComparison = (files: [ComparisonFile, ComparisonFile]) => {
-		if (!selectedTerminal || files[0].path === files[1].path) return;
+		if (!selectedMachine || files[0].path === files[1].path) return;
 		comparison = {
 			files: files.map((file) => ({ ...file })) as [ComparisonFile, ComparisonFile],
-			terminal: { ...selectedTerminal },
+			machine: { ...selectedMachine },
 			chatId,
 			opener: document.activeElement instanceof HTMLElement ? document.activeElement : null
 		};
@@ -438,7 +456,7 @@
 	// Directory state
 	let currentPath = savedPath;
 	let homeDirectory: string | null = null;
-	let fileRoot: TerminalFileRoot | null = savedFileRoot;
+	let fileRoot: MachineFileRoot | null = savedFileRoot;
 	let entries: FileEntry[] = [];
 	let currentWritable = true;
 	let loading = false;
@@ -479,7 +497,7 @@
 		if (showSearch) searchInput?.focus();
 		else containerEl?.querySelector<HTMLButtonElement>('[data-file-search-toggle]')?.focus();
 	};
-	let matchResults: TerminalFileMatch[] | null = null;
+	let matchResults: MachineFileMatch[] | null = null;
 	let matchLoading = false;
 	let matchLoadingMore = false;
 	let matchError: string | null = null;
@@ -554,8 +572,10 @@
 			sortAsc = !sortAsc;
 		} else {
 			sortBy = mode;
-			sortAsc = true;
+			sortAsc = mode !== 'date' && mode !== 'created';
 		}
+		localStorage.setItem('fileNav:sortBy', sortBy);
+		localStorage.setItem('fileNav:sortAsc', String(sortAsc));
 		void refreshBrowser();
 	};
 
@@ -647,7 +667,13 @@
 		await loadDir(entry.path);
 		if (entry.file) {
 			const fileName = entry.file.split('/').pop() ?? '';
-			await openEntry({ name: fileName, type: 'file', size: 0 });
+			await openEntry(
+				entries.find((item) => item.name === fileName) ?? {
+					name: fileName,
+					type: 'file',
+					writable: currentWritable
+				}
+			);
 		}
 		navigatingHistory = false;
 	};
@@ -660,7 +686,13 @@
 		await loadDir(entry.path);
 		if (entry.file) {
 			const fileName = entry.file.split('/').pop() ?? '';
-			await openEntry({ name: fileName, type: 'file', size: 0 });
+			await openEntry(
+				entries.find((item) => item.name === fileName) ?? {
+					name: fileName,
+					type: 'file',
+					writable: currentWritable
+				}
+			);
 		}
 		navigatingHistory = false;
 	};
@@ -670,8 +702,8 @@
 	let showGitDiff = false;
 	let gitFileKey = '';
 	$: treeGitStatuses = gitTreeStatus(gitStatus);
-	$: if (gitFileKey !== `${effectiveTerminalId}:${selectedFile}`) {
-		gitFileKey = `${effectiveTerminalId}:${selectedFile}`;
+	$: if (gitFileKey !== `${effectiveMachineId}:${selectedFile}`) {
+		gitFileKey = `${effectiveMachineId}:${selectedFile}`;
 		showGitDiff = false;
 	}
 	$: currentGitFile =
@@ -698,7 +730,7 @@
 	let gitBaseGeneration = 0;
 	let gitBaseKey = '';
 	const loadGitBase = async (
-		connection: TerminalConnection | null,
+		target: MachineTarget | null,
 		session: string | null,
 		status: GitStatus | null,
 		file: GitFile | null,
@@ -708,12 +740,12 @@
 		_version: number
 	) => {
 		const generation = ++gitBaseGeneration;
-		const key = JSON.stringify([connection, session, path]);
+		const key = JSON.stringify([target, session, path]);
 		if (key !== gitBaseKey) gitBaseContent = null;
 		gitBaseKey = key;
 		const root = status?.is_repo && status.root ? normalizePath(status.root) : null;
 		if (
-			!connection ||
+			!target ||
 			root === null ||
 			!path ||
 			content === null ||
@@ -730,13 +762,13 @@
 			else if (file) {
 				const [unstaged, staged] = await Promise.all([
 					file.unstaged
-						? gitRequest<{ diff: string }>(connection, session, root, 'diff', {
+						? gitRequest<{ diff: string }>(target, root, 'diff', {
 								file: file.path,
 								staged: 'false'
 							})
 						: null,
 					file.staged
-						? gitRequest<{ diff: string }>(connection, session, root, 'diff', {
+						? gitRequest<{ diff: string }>(target, root, 'diff', {
 								file: file.path,
 								staged: 'true'
 							})
@@ -752,7 +784,7 @@
 		}
 	};
 	$: void loadGitBase(
-		gitConnection,
+		gitTarget,
 		chatId,
 		gitStatus,
 		currentGitFile,
@@ -765,12 +797,9 @@
 	let documentTargetPage: number | null = null;
 
 	// Office preview state
-	let fileOfficeHtml: string | null = null;
 	let fileOfficeSlides: string[] | null = null;
 	let currentSlide = 0;
-	let excelSheetNames: string[] = [];
 	let selectedExcelSheet = '';
-	let excelWorkbook: import('xlsx').WorkBook | null = null;
 
 	// File preview toolbar state (bound from FilePreview)
 	let showRaw = false;
@@ -808,56 +837,45 @@
 	let showDeleteConfirm = false;
 	let shiftKey = false;
 
-	// Terminal resolution
-	let selectedTerminal: { url: string; key: string } | null = null;
-	let terminalChatContextPending = false;
-	let terminalChatContextHidden = false;
-	let isPerChatTerminal = false;
-	$: previewBaseUrl =
-		selectedTerminal && isPerChatTerminal && chatId
-			? `${selectedTerminal.url}/chats/${encodeURIComponent(chatId)}`
-			: (selectedTerminal?.url ?? '');
+	// Machine resolution
+	let selectedMachine: MachineTarget | null = null;
+	let machineChatContextPending = false;
+	let machineChatContextHidden = false;
+	let isPerChatMachine = false;
 
-	const chatContext = (terminal: any) => terminal?.contexts?.chat ?? {};
+	const getMachine = (): MachineTarget | null => {
+		const systemMachine = effectiveMachineId
+			? (($machines ?? []).find((t) => t.id === effectiveMachineId) ?? null)
+			: ($machines?.[0] ?? null);
+		isPerChatMachine = !!systemMachine && systemMachine?.scope === 'chat';
+		machineChatContextHidden = isPerChatMachine && isTemporaryChatId(chatId);
+		machineChatContextPending =
+			isPerChatMachine && !machineChatContextHidden && !isSavedChatId(chatId);
+		if (machineChatContextHidden || machineChatContextPending) return null;
 
-	const getTerminal = (): { url: string; key: string } | null => {
-		const systemTerminal = effectiveTerminalId
-			? (($terminalServers ?? []).find((t) => t.id === effectiveTerminalId) ?? null)
-			: ($terminalServers?.[0] ?? null);
-		const chatConfig = chatContext(systemTerminal);
-		isPerChatTerminal = !!systemTerminal && chatConfig?.context_id === 'chat_id';
-		terminalChatContextHidden =
-			!!systemTerminal &&
-			(chatConfig === false || (isPerChatTerminal && isTemporaryChatId(chatId)));
-		terminalChatContextPending =
-			isPerChatTerminal && !terminalChatContextHidden && !isSavedChatId(chatId);
-		if (terminalChatContextHidden || terminalChatContextPending) return null;
-
-		const settingsValue: any = $settings;
-		const userTerminal = (settingsValue?.terminalServers ?? []).find(
-			(s: any) => s.url === effectiveTerminalId
+		if (target !== undefined) return target;
+		return resolveMachineTarget(
+			effectiveMachineId ?? systemMachine?.id ?? null,
+			$machines ?? [],
+			localStorage.token,
+			{ chatId: chatId, modelId: modelId }
 		);
-
-		const isSystem = !!systemTerminal;
-		const url = systemTerminal?.url ?? userTerminal?.url ?? '';
-		const key = isSystem ? localStorage.token : (userTerminal?.key ?? '');
-
-		return url ? { url, key } : null;
 	};
 
-	// Detect terminal or chat changes — the explicit store references ensure
+	// Detect machine or chat changes — the explicit store references ensure
 	// Svelte re-runs this block when any of them update.
 	// The `mounted` flag prevents the initial run from racing with onMount.
-	let prevTerminalUrl = '';
-	let prevTerminalId = effectiveTerminalId;
+	let prevMachineUrl = '';
+	let prevModelId: string | null | undefined;
+	let prevMachineId = effectiveMachineId;
 	let prevChatId = chatId;
 	let prevFolderDirectory: string | null = null;
 	let mounted = false;
 	let disposed = false;
 	$: {
-		(effectiveTerminalId, $terminalServers, $settings);
-		const terminal = getTerminal();
-		selectedTerminal = terminal;
+		(effectiveMachineId, target, modelId, $machines, $settings);
+		const machine = getMachine();
+		selectedMachine = machine;
 
 		const chatChanged = chatId !== prevChatId;
 		const oldChatId = prevChatId;
@@ -865,38 +883,44 @@
 		const folderChanged = folderDirectory !== prevFolderDirectory;
 		prevFolderDirectory = folderDirectory;
 
-		const terminalChanged =
-			terminal && (terminal.url !== prevTerminalUrl || effectiveTerminalId !== prevTerminalId);
-		if (terminalChanged) {
-			prevTerminalUrl = terminal.url;
-			prevTerminalId = effectiveTerminalId;
+		const machineChanged =
+			machine &&
+			(machine.baseUrl !== prevMachineUrl ||
+				machine.context.modelId !== prevModelId ||
+				effectiveMachineId !== prevMachineId);
+		if (machineChanged) {
+			prevMachineUrl = machine.baseUrl;
+			prevModelId = machine.context.modelId;
+			prevMachineId = effectiveMachineId;
 		}
 
-		if (chatChanged || terminalChanged || !terminal) {
+		if (chatChanged || machineChanged || !machine) {
 			comparison = null;
 			pinnedComparison = null;
 		}
 
-		if (mounted && terminal) {
-			if (chatChanged && chatId && !oldChatId && !terminalChanged) {
+		if (mounted && machine) {
+			if (chatChanged && chatId && !oldChatId && !machineChanged) {
+				if (selectedFileLocation)
+					selectedFileLocation = { ...machine, path: selectedFileLocation.path };
 				if (openedFile) {
 					openedFile = { ...openedFile, session_id: chatId };
 					publishFile();
 				}
 				// Keep the draft's browsed path; chat submission initializes the session cwd.
-			} else if (terminalChanged || chatChanged || folderChanged) {
+			} else if (machineChanged || chatChanged || folderChanged) {
 				const generation = ++loadGeneration;
 				savedPathLoaded = false;
 				openedFile = null;
-				if (terminalContext) terminalContext = { ...terminalContext, file: null };
-				// Terminal switched, new chat started, or switched between
+				if (machineContext) machineContext = { ...machineContext, file: null };
+				// Machine switched, new chat started, or switched between
 				// existing chats — re-fetch the session cwd.
 				loading = true;
 				error = null;
 				entries = [];
 				resetTreeState();
 				(async () => {
-					const cwd = await getCwd(terminal.url, terminal.key, chatId ?? undefined);
+					const cwd = await getCwd(machine);
 					if (disposed || generation !== loadGeneration) return;
 					const serverPath = applyCwd(cwd);
 					savedPath = folderDirectory || serverPath;
@@ -957,6 +981,21 @@
 		directoryMenu = null;
 	};
 
+	const positionDirectoryMenu = (node: HTMLElement, point: { x: number; y: number }) => {
+		const update = (point: { x: number; y: number }) => {
+			computePosition({ getBoundingClientRect: () => new DOMRect(point.x, point.y) }, node, {
+				strategy: 'fixed',
+				placement: 'bottom-start',
+				middleware: [flip(), shift({ padding: 8 })]
+			}).then(({ x, y }) => {
+				node.style.left = `${x}px`;
+				node.style.top = `${y}px`;
+			});
+		};
+		update(point);
+		return { update };
+	};
+
 	const parentDirectoryPath = (path: string) => {
 		const normalized = normalizePath(path);
 		const slash = normalized.lastIndexOf('/');
@@ -988,7 +1027,7 @@
 
 	const queueFileSearch = (
 		query: string,
-		terminal: { url: string; key: string } | null,
+		machine: MachineTarget | null,
 		path: string,
 		hiddenVisible: boolean,
 		activeFile: string | null
@@ -996,7 +1035,7 @@
 		clearMatchRequest();
 		matchRequestId += 1;
 		const requestId = matchRequestId;
-		if (!query || !terminal || activeFile) {
+		if (!query || !machine || activeFile) {
 			resetMatches();
 			return;
 		}
@@ -1014,16 +1053,7 @@
 		const controller = new AbortController();
 		matchController = controller;
 		matchTimer = setTimeout(async () => {
-			const data = await getFileMatches(
-				terminal.url,
-				terminal.key,
-				query,
-				path,
-				hiddenVisible,
-				0,
-				chatId ?? undefined,
-				controller.signal
-			);
+			const data = await getFileMatches(machine, query, path, hiddenVisible, 0, controller.signal);
 			if (requestId !== matchRequestId) return;
 			if (data) {
 				matchResults = data.results;
@@ -1036,28 +1066,26 @@
 		}, 200);
 	};
 
-	$: queueFileSearch(searchText, selectedTerminal, currentPath, showHidden, selectedFile);
+	$: queueFileSearch(searchText, selectedMachine, currentPath, showHidden, selectedFile);
 
 	const loadMoreMatches = async () => {
 		const offset = nextMatchOffset;
 		if (offset === null || !isSearching || matchLoading || matchLoadingMore || matchLoadMoreError) {
 			return;
 		}
-		const terminal = selectedTerminal;
-		if (!terminal) return;
+		const machine = selectedMachine;
+		if (!machine) return;
 
 		const requestId = matchRequestId;
 		matchLoadingMore = true;
 		const controller = new AbortController();
 		matchController = controller;
 		const data = await getFileMatches(
-			terminal.url,
-			terminal.key,
+			machine,
 			searchText,
 			currentPath,
 			showHidden,
 			offset,
-			chatId ?? undefined,
 			controller.signal
 		);
 		if (requestId === matchRequestId) {
@@ -1087,7 +1115,7 @@
 		return parts.at(-1) ?? '/';
 	};
 
-	const setFileRoot = (root?: TerminalFileRoot) => {
+	const setFileRoot = (root?: MachineFileRoot) => {
 		const previousRoot = fileRoot?.path ?? null;
 		fileRoot = root?.path
 			? {
@@ -1110,12 +1138,12 @@
 		return isInsideFileRoot(path) ? asDirectoryPath(path) : fileRoot.path;
 	};
 
-	const rootFromCwd = (cwd: TerminalCwd | null) => {
+	const rootFromCwd = (cwd: MachineCwd | null) => {
 		const rootPath = cwd?.root?.path ? asDirectoryPath(cwd.root.path) : null;
 		return rootPath && rootPath !== '/' ? cwd?.root : undefined;
 	};
 
-	const applyCwd = (cwd: TerminalCwd | null) => {
+	const applyCwd = (cwd: MachineCwd | null) => {
 		homeDirectory = cwd?.home ? asDirectoryPath(cwd.home) : null;
 		const cwdPath = cwd?.cwd ? asDirectoryPath(cwd.cwd) : null;
 		setFileRoot(rootFromCwd(cwd));
@@ -1123,7 +1151,9 @@
 		return clampToFileRoot(path);
 	};
 
-	const buildBreadcrumbs = (path: string) => {
+	$: rootLabel = fileRoot?.path === homeDirectory ? $i18n.t('Home') : (fileRoot?.label ?? '');
+
+	const buildBreadcrumbs = (path: string, rootLabel: string) => {
 		if (fileRoot) {
 			const directory = clampToFileRoot(path);
 			const relative = directory === fileRoot.path ? '' : directory.slice(fileRoot.path.length);
@@ -1134,7 +1164,7 @@
 					acc.push({ label: part, path: asDirectoryPath(joinPath(prev.path, part)) });
 					return acc;
 				},
-				[{ label: fileRoot.label, path: fileRoot.path }]
+				[{ label: rootLabel, path: fileRoot.path }]
 			);
 		}
 
@@ -1173,12 +1203,9 @@
 		fileSqliteData = null;
 		fileModelData = null;
 		fileDocxData = null;
-		fileOfficeHtml = null;
 		fileOfficeSlides = null;
 		currentSlide = 0;
-		excelSheetNames = [];
 		selectedExcelSheet = '';
-		excelWorkbook = null;
 	};
 
 	// Directory operations
@@ -1189,10 +1216,10 @@
 		if (disposed) return;
 		if (!(await protectBuffer())) return;
 		const generation = ++loadGeneration;
-		const selector = effectiveTerminalId,
+		const selector = effectiveMachineId,
 			session = chatId;
-		const terminal = selectedTerminal;
-		if (!terminal) return;
+		const machine = selectedMachine;
+		if (!machine) return;
 		const directory = clampToFileRoot(path);
 		if (options.restoreTree) {
 			restoreTreeState(directory);
@@ -1201,7 +1228,7 @@
 		}
 
 		openedFile = null;
-		saveConnection = null;
+		selectedFileLocation = null;
 		dirty = false;
 		loading = true;
 		error = null;
@@ -1209,8 +1236,8 @@
 		selectedFileWritable = true;
 		clearFilePreview();
 		clearSelection();
-		if (!options.preserveTree || directory !== currentPath || !terminalContext) {
-			terminalContext = { terminalId: effectiveTerminalId, currentDirectory: directory };
+		if (!options.preserveTree || directory !== currentPath || !machineContext) {
+			machineContext = { machineId: effectiveMachineId, currentDirectory: directory };
 		}
 		currentPath = directory;
 		onViewChange?.(captureView());
@@ -1218,14 +1245,13 @@
 		savedPathLoaded = true;
 		pushNavHistory(directory);
 
-		const result = await listFiles(terminal.url, terminal.key, directory, chatId ?? undefined);
-		if (generation !== loadGeneration || selector !== effectiveTerminalId || session !== chatId)
+		const result = await listFiles(machine, directory);
+		if (generation !== loadGeneration || selector !== effectiveMachineId || session !== chatId)
 			return;
 		loading = false;
 
 		if (result === null) {
-			error =
-				'Failed to load directory. Check your Terminal connection in Settings → Integrations.';
+			error = 'Failed to load directory. Check the machine in Settings → Integrations.';
 			entries = [];
 		} else {
 			currentWritable = result.writable !== false;
@@ -1237,11 +1263,11 @@
 	};
 
 	const fetchExpandedDir = async (path: string) => {
-		const terminal = selectedTerminal;
-		if (!terminal) return null;
+		const machine = selectedMachine;
+		if (!machine) return null;
 		const directory = asDirectoryPath(path);
 		loadingDirs = new Set(loadingDirs).add(directory);
-		const result = await listFiles(terminal.url, terminal.key, directory, chatId ?? undefined);
+		const result = await listFiles(machine, directory);
 		const nextLoading = new Set(loadingDirs);
 		nextLoading.delete(directory);
 		loadingDirs = nextLoading;
@@ -1252,16 +1278,75 @@
 		return normalizedEntries;
 	};
 
-	const refreshExpandedDirs = async () => {
-		for (const directory of [...expandedDirs]) {
-			await fetchExpandedDir(directory);
+	// Re-lists the shown folders in place: no spinner, and selection and preview stay put.
+	let refreshes = 0;
+	const refreshBrowser = async () => {
+		const machine = selectedMachine;
+		if (!machine || loading) return;
+		const refresh = ++refreshes;
+		const generation = loadGeneration;
+		const paths = [currentPath, ...expandedDirs];
+		const listings = await Promise.all(paths.map((path) => listFiles(machine, path)));
+		if (refresh !== refreshes || generation !== loadGeneration || loading) return;
+		if (listings[0]) {
+			error = null;
+			currentWritable = listings[0].writable !== false;
+			entries = normalizeEntries(listings[0].entries);
+		} else {
+			error = 'Failed to load directory. Check the machine in Settings → Integrations.';
+			entries = [];
+			clearSelection();
 		}
+		const cache = new Map(treeCache);
+		paths.forEach(
+			(path, i) => listings[i] && cache.set(path, normalizeEntries(listings[i].entries))
+		);
+		treeCache = cache;
+		saveTreeState();
 	};
 
-	const refreshBrowser = async () => {
-		await loadDir(currentPath, { preserveTree: true });
-		await refreshExpandedDirs();
+	// Watcher events name no files, so the open file reloads when its listing changes.
+	// Empty means "take the next listing as is" (unknown, or our own save).
+	let selectedFileVersion = '';
+	const entryVersion = (entry?: FileEntry) =>
+		entry?.modified === undefined ? '' : `${entry.modified}:${entry.size}`;
+	const refreshSelectedFile = async () => {
+		await refreshBrowser();
+		if (!selectedFile || saving) return;
+		const fileName = selectedFile.split('/').pop();
+		const entry = entries.find((item) => item.name === fileName);
+		const version = entryVersion(entry);
+		if (!entry || version === selectedFileVersion) return;
+		const previous = selectedFileVersion;
+		selectedFileVersion = version;
+		if (previous) await openEntry(entry, { refresh: true });
 	};
+
+	// The machine's watcher reports real changes, including ones made outside the chat.
+	let watchedFolder = '';
+	let stopWatching: (() => void) | undefined;
+	let watcherConnected = false;
+	const watchFolder = async (machine: MachineTarget | null, directory: string, on: boolean) => {
+		const folder = on && machine ? `${machine.baseUrl}:${directory}` : '';
+		if (folder === watchedFolder) return;
+		watchedFolder = folder;
+		stopWatching?.();
+		stopWatching = undefined;
+		watcherConnected = false;
+		if (!machine || !folder || !(await getMachineFeatures(machine)).events) return;
+		if (folder !== watchedFolder || disposed) return;
+		stopWatching = watchMachineFiles(
+			machine,
+			directory,
+			() => (selectedFile ? refreshSelectedFile() : refreshBrowser()),
+			(message) => (watcherConnected = !message)
+		);
+	};
+	$: void watchFolder(
+		selectedMachine,
+		currentPath,
+		mounted && active && savedPathLoaded && !onSelectDirectory
+	);
 
 	const toggleExpand = async (path: string) => {
 		const directory = asDirectoryPath(path);
@@ -1274,7 +1359,7 @@
 		}
 
 		expandedDirs = new Set(expandedDirs).add(directory);
-		terminalContext = { terminalId: effectiveTerminalId, currentDirectory: directory };
+		machineContext = { machineId: effectiveMachineId, currentDirectory: directory };
 		saveTreeState();
 
 		const result = await fetchExpandedDir(directory);
@@ -1316,14 +1401,15 @@
 		if (parentPath !== currentPath) {
 			await loadDir(parentPath);
 		}
+		selectedFileVersion = entryVersion(entries.find((item) => item.name === entry.name) ?? entry);
 		selectedFileWritable = entry.writable !== false;
 		pushNavHistory(parentPath, filePath);
 
-		const terminal = selectedTerminal;
-		if (!terminal) return;
+		const machine = selectedMachine;
+		if (!machine) return;
 
 		const generation = ++loadGeneration;
-		const selector = effectiveTerminalId!,
+		const selector = effectiveMachineId!,
 			session = chatId;
 		const previousView =
 			openedFile?.path === filePath
@@ -1335,12 +1421,12 @@
 					}
 				: null;
 		const current = () =>
-			generation === loadGeneration && selector === effectiveTerminalId && session === chatId;
+			generation === loadGeneration && selector === effectiveMachineId && session === chatId;
 		openedFile = null;
-		if (terminalContext) terminalContext = { ...terminalContext, file: null };
+		if (machineContext) machineContext = { ...machineContext, file: null };
 		dirty = false;
 		diskChanged = false;
-		saveConnection = { ...terminal, path: filePath, chatId: session };
+		selectedFileLocation = { ...machine, path: filePath };
 		pendingFile = filesystemFile(
 			{ path: filePath, name: entry.name, size: entry.size, modified: entry.modified },
 			selector,
@@ -1369,56 +1455,27 @@
 			fileSqliteData: null,
 			fileModelData: null,
 			fileDocxData: null,
-			fileOfficeHtml: null,
 			fileOfficeSlides: null,
-			excelWorkbook: null,
-			excelSheetNames: [],
-			selectedExcelSheet: '',
 			currentSlide: 0,
 			fileContent: null
 		} as any;
 		if (isImage(filePath)) {
-			const result = await downloadFileBlob(
-				terminal.url,
-				terminal.key,
-				filePath,
-				chatId ?? undefined
-			);
+			const result = await downloadFileBlob(machine, filePath);
 			if (result) next.fileImageUrl = URL.createObjectURL(result.blob);
 		} else if (isVideo(filePath)) {
-			const result = await downloadFileBlob(
-				terminal.url,
-				terminal.key,
-				filePath,
-				chatId ?? undefined
-			);
+			const result = await downloadFileBlob(machine, filePath);
 			if (result) next.fileVideoUrl = URL.createObjectURL(result.blob);
 		} else if (isAudio(filePath)) {
-			const result = await downloadFileBlob(
-				terminal.url,
-				terminal.key,
-				filePath,
-				chatId ?? undefined
-			);
+			const result = await downloadFileBlob(machine, filePath);
 			if (result) next.fileAudioUrl = URL.createObjectURL(result.blob);
 		} else if (isPdf(filePath)) {
-			const result = await downloadFileBlob(
-				terminal.url,
-				terminal.key,
-				filePath,
-				chatId ?? undefined
-			);
+			const result = await downloadFileBlob(machine, filePath);
 			if (result) next.filePdfData = await result.blob.arrayBuffer();
 		} else if (
 			isSqlite(filePath) ||
 			['glb', 'gltf', 'stl', 'obj', 'ply'].includes(getFileExt(filePath))
 		) {
-			const result = await downloadFileBlob(
-				terminal.url,
-				terminal.key,
-				filePath,
-				chatId ?? undefined
-			);
+			const result = await downloadFileBlob(machine, filePath);
 			if (result) {
 				const data = await result.blob.arrayBuffer();
 				if (['glb', 'gltf', 'stl', 'obj', 'ply'].includes(getFileExt(filePath)))
@@ -1429,61 +1486,21 @@
 			const ext = getFileExt(filePath);
 			try {
 				if (ext === 'docx') {
-					const preview = await downloadFilePreview(
-						terminal.url,
-						terminal.key,
-						filePath,
-						chatId ?? undefined
-					);
+					const preview = await downloadFilePreview(machine, filePath);
 					if (preview) {
 						next.filePdfData = await preview.blob.arrayBuffer();
 					} else {
-						const result = await downloadFileBlob(
-							terminal.url,
-							terminal.key,
-							filePath,
-							chatId ?? undefined
-						);
+						const result = await downloadFileBlob(machine, filePath);
 						if (!result) throw new Error('Preview failed');
 						const arrayBuffer = await result.blob.arrayBuffer();
 						next.fileDocxData = arrayBuffer;
 					}
-				} else if (ext === 'xlsx') {
-					const result = await downloadFileBlob(
-						terminal.url,
-						terminal.key,
-						filePath,
-						chatId ?? undefined
-					);
-					if (result) {
-						const arrayBuffer = await result.blob.arrayBuffer();
-						const { readExcelWorkbook, excelToTable } = await import('$lib/utils/excelToTable');
-						const wb = await readExcelWorkbook(arrayBuffer);
-						next.excelWorkbook = wb;
-						next.excelSheetNames = wb.SheetNames;
-						if (next.excelSheetNames.length > 0) {
-							next.selectedExcelSheet = next.excelSheetNames[0];
-							const result = await excelToTable(wb.Sheets[next.selectedExcelSheet]);
-							const DOMPurify = (await import('dompurify')).default;
-							next.fileOfficeHtml = DOMPurify.sanitize(result.html, { ADD_ATTR: ['target'] });
-						}
-					}
 				} else if (ext === 'pptx') {
-					const preview = await downloadFilePreview(
-						terminal.url,
-						terminal.key,
-						filePath,
-						chatId ?? undefined
-					);
+					const preview = await downloadFilePreview(machine, filePath);
 					if (preview) {
 						next.filePdfData = await preview.blob.arrayBuffer();
 					} else {
-						const result = await downloadFileBlob(
-							terminal.url,
-							terminal.key,
-							filePath,
-							chatId ?? undefined
-						);
+						const result = await downloadFileBlob(machine, filePath);
 						if (!result) throw new Error('Preview failed');
 						const arrayBuffer = await result.blob.arrayBuffer();
 						const { pptxToImages } = await import('$lib/utils/pptxToHtml');
@@ -1499,7 +1516,7 @@
 				});
 			}
 		} else {
-			next.fileContent = await readFile(terminal.url, terminal.key, filePath, chatId ?? undefined);
+			next.fileContent = await readFile(machine, filePath);
 		}
 		if (!current()) {
 			[next.fileImageUrl, next.fileVideoUrl, next.fileAudioUrl]
@@ -1514,11 +1531,7 @@
 		fileSqliteData = next.fileSqliteData;
 		fileModelData = next.fileModelData;
 		fileDocxData = next.fileDocxData;
-		fileOfficeHtml = next.fileOfficeHtml;
 		fileOfficeSlides = next.fileOfficeSlides;
-		excelWorkbook = next.excelWorkbook;
-		excelSheetNames = next.excelSheetNames;
-		selectedExcelSheet = next.selectedExcelSheet;
 		currentSlide = next.currentSlide;
 		fileContent = next.fileContent;
 		fileLoading = false;
@@ -1532,7 +1545,6 @@
 				next.fileSqliteData,
 				next.fileModelData,
 				next.fileDocxData,
-				next.fileOfficeHtml,
 				next.fileOfficeSlides
 			].some(Boolean)
 		) {
@@ -1548,7 +1560,7 @@
 		}
 	};
 
-	const openFileMatch = async (match: TerminalFileMatch) => {
+	const openFileMatch = async (match: MachineFileMatch) => {
 		if (match.type === 'directory') {
 			searchQuery = '';
 			await loadDir(match.path);
@@ -1565,7 +1577,41 @@
 		} as BrowserRow);
 	};
 
-	const openContentMatch = async (match: TerminalFileMatch, contentMatch: TerminalContentMatch) => {
+	// The path bar cannot tell a file from a folder
+	const goToPath = async (path: string) => {
+		const machine = selectedMachine;
+		const generation = loadGeneration;
+		const selector = effectiveMachineId,
+			session = chatId;
+		const filePath = path.replace(/\/$/, '');
+		const fileName = filePath.split('/').pop();
+		const parentPath = parentDirectoryPath(filePath);
+		const listing =
+			machine && !onSelectDirectory && isInsideFileRoot(parentPath)
+				? await listFiles(machine, parentPath)
+				: null;
+		if (generation !== loadGeneration || selector !== effectiveMachineId || session !== chatId)
+			return;
+		const entry = listing?.entries.find(
+			(item) => item.type === 'file' && cleanEntryName(item.name) === fileName
+		);
+		if (entry) {
+			await openEntry({
+				...entry,
+				name: fileName,
+				fullPath: filePath,
+				parentPath,
+				depth: 0,
+				rowIndex: -1
+			} as BrowserRow);
+		} else if (initialFile && onBrowseDirectory) {
+			onBrowseDirectory(path);
+		} else {
+			await loadDir(path);
+		}
+	};
+
+	const openContentMatch = async (match: MachineFileMatch, contentMatch: MachineContentMatch) => {
 		await openFileMatch(match);
 		fileSearchTarget = {
 			line: contentMatch.line,
@@ -1578,22 +1624,17 @@
 	let downloading = false;
 
 	const downloadFile = async (path: string) => {
-		const terminal = selectedTerminal;
-		if (!terminal || downloading) return;
+		const machine = selectedMachine;
+		if (!machine || downloading) return;
 
 		downloading = true;
-		const toastId = toast.loading($i18n.t('Preparing download...'));
+		const toastId = toast.loading($i18n.t('Preparing download...'), { duration: Infinity });
 		try {
 			// Directories end with '/', downloaded as a ZIP archive
 			const isDir = path.endsWith('/');
 			const result = isDir
-				? await archiveFromTerminal(
-						terminal.url,
-						terminal.key,
-						[path.replace(/\/$/, '')],
-						chatId ?? undefined
-					)
-				: await downloadFileBlob(terminal.url, terminal.key, path, chatId ?? undefined);
+				? await archiveFromMachine(machine, [path.replace(/\/$/, '')])
+				: await downloadFileBlob(machine, path);
 			if (!result) {
 				toast.error($i18n.t('Download failed'));
 				return;
@@ -1610,50 +1651,20 @@
 		}
 	};
 
-	$: dragContext = JSON.stringify([selectedTerminal?.url, chatId ?? null]);
+	$: dragContext = JSON.stringify([
+		selectedMachine?.baseUrl,
+		selectedMachine?.context.modelId,
+		chatId ?? null
+	]);
 
 	// Drag-and-drop upload
-	type UploadEntry = { path: string; file?: File };
-
-	async function readDroppedFiles(data: DataTransfer): Promise<UploadEntry[]> {
-		// Capture all roots before the browser locks the drag data after this event.
-		const items = Array.from(data.items ?? []).filter((item) => item.kind === 'file');
-		const roots = items.map((item) => item.webkitGetAsEntry?.() ?? item.getAsFile());
-		if (!items.length) roots.push(...Array.from(data.files));
-		const entries: UploadEntry[] = [];
-		async function visit(entry: FileSystemEntry | File, parent = ''): Promise<void> {
-			const path = parent + entry.name;
-			if (!('isDirectory' in entry)) {
-				entries.push({ path, file: entry });
-			} else if (entry.isDirectory) {
-				entries.push({ path });
-				const reader = (entry as FileSystemDirectoryEntry).createReader();
-				while (true) {
-					const children = await new Promise<FileSystemEntry[]>((resolve, reject) =>
-						reader.readEntries(resolve, reject)
-					);
-					if (!children.length) break;
-					for (const child of children) await visit(child, `${path}/`);
-				}
-			} else {
-				const file = await new Promise<File>((resolve, reject) =>
-					(entry as FileSystemFileEntry).file(resolve, reject)
-				);
-				entries.push({ path, file });
-			}
-		}
-		for (const root of roots) {
-			if (!root) throw new Error('Unable to read a dropped file or folder.');
-			await visit(root);
-		}
-		return entries;
-	}
+	type UploadEntry = DroppedEntry;
 
 	const handleDragOver = (e: DragEvent) => {
 		if (selectedFile) return;
 		if (!currentWritable) return;
 		const types = e.dataTransfer?.types;
-		if (!types?.includes('Files') && !types?.includes('application/x-terminal-file-move')) return;
+		if (!types?.includes('Files') && !types?.includes('application/x-machine-file-move')) return;
 		e.preventDefault();
 		e.stopPropagation();
 		isDragOver = types.includes('Files');
@@ -1664,10 +1675,10 @@
 		e.stopPropagation();
 		isDragOver = false;
 
-		const terminal = selectedTerminal;
-		if (selectedFile || !terminal || !currentWritable) return;
+		const machine = selectedMachine;
+		if (selectedFile || !machine || !currentWritable) return;
 
-		const rawMove = e.dataTransfer?.getData('application/x-terminal-file-move');
+		const rawMove = e.dataTransfer?.getData('application/x-machine-file-move');
 		if (rawMove) {
 			try {
 				const data = JSON.parse(rawMove);
@@ -1682,8 +1693,8 @@
 	};
 
 	const handleUploadEntries = async (input: UploadEntry[] | Promise<UploadEntry[]>) => {
-		const terminal = selectedTerminal;
-		if (!terminal || !currentWritable || uploading) return;
+		const machine = selectedMachine;
+		if (!machine || !currentWritable || uploading) return;
 		const destination = currentPath;
 		const sessionId = chatId ?? undefined;
 		uploading = true;
@@ -1698,21 +1709,15 @@
 				}
 				const path = `${destination.replace(/\/$/, '')}/${entry.path}`;
 				const result = entry.file
-					? await uploadToTerminal(
-							terminal.url,
-							terminal.key,
-							path.slice(0, path.lastIndexOf('/')) || '/',
-							entry.file,
-							sessionId
-						)
-					: await createDirectory(terminal.url, terminal.key, path, sessionId);
+					? await uploadToMachine(machine, path.slice(0, path.lastIndexOf('/')) || '/', entry.file)
+					: await createDirectory(machine, path);
 				if (!result) throw new Error(entry.path);
 			}
 		} catch (error) {
 			toast.error(`${$i18n.t('Upload failed')}: ${error instanceof Error ? error.message : error}`);
 		} finally {
 			uploading = false;
-			if (selectedTerminal?.url === terminal.url && (chatId ?? undefined) === sessionId) {
+			if (selectedMachine?.baseUrl === machine.baseUrl && (chatId ?? undefined) === sessionId) {
 				invalidateTreeCache(destination);
 				if (currentPath === destination && !selectedFile) await refreshBrowser();
 			}
@@ -1748,15 +1753,10 @@
 		newFolderName = '';
 		if (!name) return;
 
-		const terminal = selectedTerminal;
-		if (!terminal) return;
+		const machine = selectedMachine;
+		if (!machine) return;
 
-		const result = await createDirectory(
-			terminal.url,
-			terminal.key,
-			`${currentPath}${name}`,
-			chatId ?? undefined
-		);
+		const result = await createDirectory(machine, `${currentPath}${name}`);
 		toast[result ? 'success' : 'error'](
 			result ? $i18n.t('Folder created') : $i18n.t('Failed to create folder')
 		);
@@ -1783,17 +1783,11 @@
 		newFileName = '';
 		if (!name) return;
 
-		const terminal = selectedTerminal;
-		if (!terminal || !currentWritable) return;
+		const machine = selectedMachine;
+		if (!machine || !currentWritable) return;
 
 		const emptyFile = new File([''], name, { type: 'application/octet-stream' });
-		const result = await uploadToTerminal(
-			terminal.url,
-			terminal.key,
-			currentPath,
-			emptyFile,
-			chatId ?? undefined
-		);
+		const result = await uploadToMachine(machine, currentPath, emptyFile);
 		toast[result ? 'success' : 'error'](
 			result ? $i18n.t('File created') : $i18n.t('Failed to create file')
 		);
@@ -1803,10 +1797,10 @@
 
 	// Delete
 	const handleDelete = async (path: string, name: string) => {
-		const terminal = selectedTerminal;
-		if (!terminal || !currentWritable) return;
+		const machine = selectedMachine;
+		if (!machine || !currentWritable) return;
 
-		const result = await deleteEntry(terminal.url, terminal.key, path, chatId ?? undefined);
+		const result = await deleteEntry(machine, path);
 		toast[result ? 'success' : 'error'](
 			result
 				? $i18n.t('{{name}} deleted', { name })
@@ -1830,8 +1824,8 @@
 	};
 
 	const moveOne = async (source: string, destFolder: string) => {
-		const terminal = selectedTerminal;
-		if (!terminal || !currentWritable) return false;
+		const machine = selectedMachine;
+		if (!machine || !currentWritable) return false;
 
 		const cleanSource = normalizePath(source).replace(/\/$/, '');
 		const fileName = cleanSource.split('/').pop() ?? '';
@@ -1843,13 +1837,7 @@
 		const sourceDir = asDirectoryPath(cleanSource);
 		if (asDirectoryPath(destFolder).startsWith(sourceDir)) return false;
 
-		const result = await moveEntry(
-			terminal.url,
-			terminal.key,
-			cleanSource,
-			destination,
-			chatId ?? undefined
-		);
+		const result = await moveEntry(machine, cleanSource, destination);
 		if ('error' in result) {
 			toast.error(result.error);
 			return false;
@@ -1887,21 +1875,15 @@
 
 	// Rename
 	const handleRename = async (oldPath: string, newName: string) => {
-		const terminal = selectedTerminal;
-		if (!terminal || !newName || !currentWritable) return;
+		const machine = selectedMachine;
+		if (!machine || !newName || !currentWritable) return;
 
 		const dir = oldPath.substring(0, oldPath.lastIndexOf('/') + 1) || currentPath;
 		const destination = `${dir}${newName}`;
 
 		if (oldPath === destination) return;
 
-		const result = await moveEntry(
-			terminal.url,
-			terminal.key,
-			oldPath,
-			destination,
-			chatId ?? undefined
-		);
+		const result = await moveEntry(machine, oldPath, destination);
 		if ('error' in result) {
 			toast.error(result.error);
 		} else {
@@ -2110,18 +2092,24 @@
 	};
 
 	const dragAttachments = (event: DragEvent, path: string) => {
-		if (!effectiveTerminalId) return;
+		if (!effectiveMachineId) return;
 		const paths = selectedEntries.has(path) ? selectedEntries : new Set([path]);
 		const attachments = visibleEntries
 			.filter((entry) => entry.type === 'file' && paths.has(entry.fullPath))
 			.map((entry) =>
-				filesystemFile({ ...entry, path: entry.fullPath }, effectiveTerminalId!, chatId ?? null)
+				filesystemFile({ ...entry, path: entry.fullPath }, effectiveMachineId!, chatId ?? null)
 			);
 		if (attachments.length)
-			event.dataTransfer?.setData('application/x-terminal-file', JSON.stringify(attachments));
+			event.dataTransfer?.setData('application/x-machine-file', JSON.stringify(attachments));
 	};
 
 	$: selectedCount = selectedEntries.size;
+	// On a folder page the list scrolls under the floating composer, and the selection toolbar sits in its fade.
+	const composerSpace = 'var(--folder-composer-space, 0px)';
+	$: listPadding =
+		!selectedFile && !isSearching && selectedCount > 0
+			? `max(2.5rem, calc(${composerSpace} + 0.5rem))`
+			: composerSpace;
 	$: comparisonEntries = [...selectedEntries]
 		.map((path) => visibleEntries.find((entry) => entry.fullPath === path))
 		.filter((entry) => entry !== undefined);
@@ -2171,18 +2159,13 @@
 	};
 
 	const bulkDelete = async () => {
-		const terminal = selectedTerminal;
-		if (!terminal || !selectedEntriesWritable) return;
+		const machine = selectedMachine;
+		if (!machine || !selectedEntriesWritable) return;
 
 		const paths = [...selectedEntries];
 		let ok = 0;
 		for (const p of paths) {
-			const result = await deleteEntry(
-				terminal.url,
-				terminal.key,
-				p.replace(/\/$/, ''),
-				chatId ?? undefined
-			);
+			const result = await deleteEntry(machine, p.replace(/\/$/, ''));
 			if (result) ok++;
 		}
 		toast[ok > 0 ? 'success' : 'error'](
@@ -2194,8 +2177,8 @@
 	};
 
 	const bulkDownload = async () => {
-		const terminal = selectedTerminal;
-		if (!terminal || downloading) return;
+		const machine = selectedMachine;
+		if (!machine || downloading) return;
 
 		const paths = [...selectedEntries].map((p) => p.replace(/\/$/, ''));
 		if (paths.length === 0) return;
@@ -2207,15 +2190,10 @@
 		}
 
 		downloading = true;
-		const toastId = toast.loading($i18n.t('Preparing download...'));
+		const toastId = toast.loading($i18n.t('Preparing download...'), { duration: Infinity });
 		try {
 			// Archive everything into a single ZIP
-			const result = await archiveFromTerminal(
-				terminal.url,
-				terminal.key,
-				paths,
-				chatId ?? undefined
-			);
+			const result = await archiveFromMachine(machine, paths);
 			if (!result) {
 				toast.error($i18n.t('Download failed'));
 				return;
@@ -2265,7 +2243,9 @@
 		document.addEventListener('spreadsheetselection', captureSelection);
 		showHidden = localStorage.getItem('fileNav:showHidden') === 'true';
 		viewMode = localStorage.getItem('fileNav:viewMode') === 'grid' ? 'grid' : 'list';
-		const terminal = getTerminal();
+		sortBy = (localStorage.getItem('fileNav:sortBy') as SortMode) ?? 'name';
+		sortAsc = localStorage.getItem('fileNav:sortAsc') !== 'false';
+		const machine = getMachine();
 
 		let handledDisplayFile = false;
 
@@ -2275,7 +2255,7 @@
 				!manageFileRequests ||
 				!active ||
 				!request ||
-				!selectedTerminal ||
+				!selectedMachine ||
 				comparison
 			)
 				return;
@@ -2295,10 +2275,10 @@
 
 			// Always reload directory to ensure entries are fresh
 			if (!(await protectBuffer())) return;
-			const selector = effectiveTerminalId,
+			const selector = effectiveMachineId,
 				session = chatId;
 			await loadDir(dir);
-			if (selector !== effectiveTerminalId || session !== chatId || currentPath !== dir || dirty)
+			if (selector !== effectiveMachineId || session !== chatId || currentPath !== dir || dirty)
 				return;
 			await tick();
 
@@ -2315,8 +2295,8 @@
 			if (
 				onSelectDirectory ||
 				!filePath ||
-				!selectedTerminal ||
-				effectiveTerminalId !== $selectedTerminalId
+				!selectedMachine ||
+				effectiveMachineId !== $selectedMachineId
 			)
 				return;
 			showFileNavDir.set(null);
@@ -2327,31 +2307,32 @@
 
 			const lastSlash = filePath.lastIndexOf('/');
 			const dir = lastSlash > 0 ? filePath.substring(0, lastSlash + 1) : '/';
-			invalidateTreeCache(dir);
+			// '/' means a command ran, so anything shown may have changed.
+			const dirShown = filePath === '/' || dir === currentPath || expandedDirs.has(dir);
+			if (!dirShown) invalidateTreeCache(dir);
 			if (comparison) return;
 
 			if (selectedFile) {
-				if (selectedFile === filePath) {
+				// A live watcher already reloads the open file when it changes.
+				if (selectedFile === filePath && !watcherConnected) {
 					const fileName = selectedFile.split('/').pop() ?? '';
 					await openEntry({ name: fileName, type: 'file', size: 0 }, { refresh: true });
 				}
-			} else {
-				if (currentPath.startsWith(dir) || dir.startsWith(currentPath)) {
-					await refreshBrowser();
-				}
+			} else if (dirShown && !watcherConnected) {
+				await refreshBrowser();
 			}
 		});
 
-		if (!handledDisplayFile && terminal) {
+		if (!handledDisplayFile && machine) {
 			loading = true;
 
 			void (async () => {
-				const serverCwd = await getCwd(terminal.url, terminal.key, chatId ?? undefined);
+				const serverCwd = await getCwd(machine);
 				if (disposed) return;
 				const serverPath = applyCwd(serverCwd);
 				savedPath =
-					terminalContext && terminalContext.terminalId === effectiveTerminalId
-						? terminalContext.currentDirectory
+					machineContext && machineContext.machineId === effectiveMachineId
+						? machineContext.currentDirectory
 						: folderDirectory || serverPath;
 				savedPath = clampToFileRoot(savedPath);
 				if (initialFile) {
@@ -2391,8 +2372,8 @@
 				document.visibilityState === 'visible' &&
 				!comparison &&
 				!selectedFile &&
-				selectedTerminal &&
-				!terminalChatContextPending &&
+				selectedMachine &&
+				!machineChatContextPending &&
 				!loading
 			) {
 				loadDir(currentPath, { preserveTree: true });
@@ -2416,6 +2397,7 @@
 	});
 
 	onDestroy(() => {
+		stopWatching?.();
 		++gitBaseGeneration;
 		overwriteChoice?.(false);
 		disposed = true;
@@ -2456,12 +2438,12 @@
 		}
 	}}
 >
-	<p class="mb-2 text-sm text-gray-700 dark:text-gray-300 [overflow-wrap:anywhere]">
+	<p class="mb-2 text-sm text-base-700 dark:text-base-300 [overflow-wrap:anywhere]">
 		{$i18n.t('Are you sure you want to delete "{{NAME}}"?', {
 			NAME: deleteTarget?.name ?? ''
 		})}
 	</p>
-	<p class="text-sm text-gray-500">
+	<p class="text-sm text-base-500">
 		{$i18n.t('This action cannot be undone. Do you wish to continue?')}
 	</p>
 </ConfirmDialog>
@@ -2476,6 +2458,7 @@
 <svelte:window
 	on:keydown={(event) => {
 		if (!active) return;
+		if (event.isComposing || event.keyCode === 229) return;
 		if (event.key === 'Escape' && fileAsk) {
 			fileAsk = null;
 		} else handleKeydown(event);
@@ -2508,40 +2491,28 @@
 	{#key comparison}
 		<FileComparisonModal
 			files={comparison.files}
-			baseUrl={comparison.terminal.url}
-			apiKey={comparison.terminal.key}
-			chatId={comparison.chatId}
+			target={comparison.machine}
 			onClose={closeComparison}
 		/>
 	{/key}
 {/if}
 
-{#if terminalChatContextHidden}
+{#if machineChatContextHidden}
 	<div class="hidden"></div>
-{:else if terminalChatContextPending}
+{:else if machineChatContextPending}
 	<div class="flex-1 flex flex-col items-center justify-center p-6 text-center">
-		<Icon
-			name="terminal"
-			size={24}
-			strokeWidth={1.4}
-			class="text-gray-300 dark:text-gray-600 mb-2"
-		/>
-		<div class="text-xs text-gray-500 dark:text-gray-400">
-			{$i18n.t('Start the chat to use this terminal.')}
+		<Icon name="terminal" strokeWidth={1.4} class="size-6 text-base-300 dark:text-base-600 mb-2" />
+		<div class="text-xs text-base-500 dark:text-base-400">
+			{$i18n.t('Start the chat to use this machine.')}
 		</div>
 	</div>
-{:else if !selectedTerminal}
+{:else if !selectedMachine}
 	<div class="flex-1 flex flex-col items-center justify-center p-6 text-center">
-		<Icon
-			name="terminal"
-			size={24}
-			strokeWidth={1.4}
-			class="text-gray-300 dark:text-gray-600 mb-2"
-		/>
-		<div class="text-xs text-gray-500 dark:text-gray-400 mb-1">
-			{$i18n.t('No Terminal connection configured.')}
+		<Icon name="terminal" strokeWidth={1.4} class="size-6 text-base-300 dark:text-base-600 mb-2" />
+		<div class="text-xs text-base-500 dark:text-base-400 mb-1">
+			{$i18n.t('No machine configured.')}
 		</div>
-		<div class="text-[0.625rem] text-gray-400 dark:text-gray-500">
+		<div class="text-[0.625rem] text-base-400 dark:text-base-500">
 			{$i18n.t('Add your Open Terminal URL and API key in Settings → Integrations.')}
 		</div>
 	</div>
@@ -2562,13 +2533,13 @@
 	>
 		{#if isDragOver && !isSearching}
 			<div
-				class="pointer-events-none absolute inset-0 z-10 bg-black/[0.02] dark:bg-white/[0.02]"
+				class="pointer-events-none absolute inset-0 z-10 bg-base-1000/[0.02] dark:bg-base-0/[0.02]"
 				role="status"
 			>
 				<div
-					class="absolute left-1/2 top-1/2 flex max-w-[calc(100%-1rem)] -translate-x-1/2 -translate-y-1/2 items-center gap-1.5 rounded-lg bg-white/95 px-2.5 py-1.5 text-xs text-gray-600 shadow-sm ring-1 ring-black/5 dark:bg-gray-850/95 dark:text-gray-300 dark:ring-white/10"
+					class="absolute left-1/2 top-1/2 flex max-w-[calc(100%-1rem)] -translate-x-1/2 -translate-y-1/2 items-center gap-1.5 rounded-lg bg-base-0/95 px-2.5 py-1.5 text-xs text-base-600 shadow-sm ring-1 ring-base-1000/5 dark:bg-base-850/95 dark:text-base-300 dark:ring-base-0/10"
 				>
-					<Icon name="upload-tray" size={14} strokeWidth={1.5} />
+					<Icon name="upload-tray" class="size-3.5" strokeWidth={1.5} />
 					<span class="truncate">{$i18n.t('Drop to upload')}</span>
 				</div>
 			</div>
@@ -2582,7 +2553,7 @@
 				showGitDiff = !showGitDiff;
 				fileAsk = null;
 			}}
-			breadcrumbs={buildBreadcrumbs(currentPath)}
+			breadcrumbs={buildBreadcrumbs(currentPath, rootLabel)}
 			{selectedFile}
 			fileSize={openedFile?.size ?? pendingFile?.size}
 			{loading}
@@ -2600,10 +2571,26 @@
 			onGoBack={goBack}
 			onGoForward={goForward}
 			onNavigate={initialFile && onBrowseDirectory ? onBrowseDirectory : loadDir}
-			onRefresh={() => {
+			onGoToPath={goToPath}
+			listFolders={async (path) => {
+				const machine = selectedMachine;
+				const entries =
+					treeCache.get(path) ?? (machine ? (await listFiles(machine, path))?.entries : null);
+				return (entries ?? [])
+					.filter((entry) => entry.type === 'directory')
+					.map((entry) => cleanEntryName(entry.name));
+			}}
+			onRefresh={async () => {
 				if (selectedFile) {
 					const fileName = selectedFile.split('/').pop() ?? '';
-					openEntry({ name: fileName, type: 'file', size: 0 });
+					await refreshBrowser();
+					openEntry(
+						entries.find((entry) => entry.name === fileName) ?? {
+							name: fileName,
+							type: 'file',
+							writable: currentWritable
+						}
+					);
 				} else {
 					refreshBrowser();
 				}
@@ -2621,21 +2608,58 @@
 				{#each [{ label: 'Editor', icon: 'pencil', raw: false }, { label: 'Source', icon: 'code', raw: true }] as mode}
 					<Tooltip content={$i18n.t(mode.label)}>
 						<button
-							class="shrink-0 flex h-5 w-5 items-center justify-center rounded transition-colors duration-100 text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200 aria-pressed:text-gray-900 dark:aria-pressed:text-white disabled:opacity-30"
+							class="shrink-0 flex h-5 w-5 items-center justify-center rounded transition-colors duration-100 text-base-500 dark:text-base-400 hover:text-base-800 dark:hover:text-base-200 aria-pressed:text-base-900 dark:aria-pressed:text-base-0 disabled:opacity-30"
 							aria-label={$i18n.t(mode.label)}
 							aria-pressed={showRaw === mode.raw}
 							on:click={() => {
 								showRaw = mode.raw;
 							}}
 						>
-							<Icon name={mode.icon} size={11} strokeWidth={1.4} />
+							<Icon name={mode.icon} class="size-2.75" strokeWidth={1.4} />
 						</button>
 					</Tooltip>
 				{/each}
+				{#if !showRaw && !fileSearchTarget && !showGitDiff}
+					<Dropdown align="end" sideOffset={4} closeOnSelect>
+						<Tooltip content={$i18n.t('Outline')}>
+							<button
+								type="button"
+								class="shrink-0 flex h-5 w-5 items-center justify-center rounded transition-colors duration-100 text-base-500 dark:text-base-400 hover:text-base-800 dark:hover:text-base-200"
+								aria-label={$i18n.t('Outline')}
+							>
+								<Icon name="list" class="size-2.75" strokeWidth={1.4} />
+							</button>
+						</Tooltip>
+
+						<div slot="content">
+							<DropdownMenu
+								className="min-w-[9.375rem] max-w-72 max-h-80 overflow-y-auto z-[9999999]"
+							>
+								{#each viewerRoot.querySelectorAll('h1, h2, h3, h4, h5, h6') as heading}
+									<button
+										type="button"
+										class="select-none flex h-7 w-full items-center rounded-lg px-2 text-xs hover:bg-base-50/40 dark:hover:bg-base-0/4 transition"
+										on:click={() => heading.scrollIntoView()}
+									>
+										<span
+											class="truncate"
+											style:padding-left={`${(Number(heading.tagName.slice(1)) - 1) * 12}px`}
+											>{heading.textContent}</span
+										>
+									</button>
+								{:else}
+									<div class="px-2 py-1.5 text-xs text-base-500 dark:text-base-400">
+										{$i18n.t('No results')}
+									</div>
+								{/each}
+							</DropdownMenu>
+						</div>
+					</Dropdown>
+				{/if}
 			{:else if (isCsv || isHtml || isJson || isSvg || isNotebook) && fileContent !== null}
 				<Tooltip content={showRaw ? $i18n.t('Preview') : $i18n.t('Source')}>
 					<button
-						class="shrink-0 flex h-5 w-5 items-center justify-center rounded transition-colors duration-100 text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200"
+						class="shrink-0 flex h-5 w-5 items-center justify-center rounded transition-colors duration-100 text-base-500 dark:text-base-400 hover:text-base-800 dark:hover:text-base-200"
 						on:click={async () => {
 							if (!(await protectBuffer())) return;
 							showRaw = !showRaw;
@@ -2643,9 +2667,9 @@
 						aria-label={showRaw ? $i18n.t('Preview') : $i18n.t('Source')}
 					>
 						{#if showRaw}
-							<Icon name="eye" size={11} strokeWidth={1.4} />
+							<Icon name="eye" class="size-2.75" strokeWidth={1.4} />
 						{:else}
-							<Icon name="code" size={11} strokeWidth={1.4} />
+							<Icon name="code" class="size-2.75" strokeWidth={1.4} />
 						{/if}
 					</button>
 				</Tooltip>
@@ -2653,7 +2677,7 @@
 			{#if fileContent !== null}
 				<Tooltip content={$i18n.t('Copy')}>
 					<button
-						class="shrink-0 flex h-5 w-5 items-center justify-center rounded transition-colors duration-100 text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200"
+						class="shrink-0 flex h-5 w-5 items-center justify-center rounded transition-colors duration-100 text-base-500 dark:text-base-400 hover:text-base-800 dark:hover:text-base-200"
 						on:click={async () => {
 							if (await copyToClipboard(fileContent ?? '')) {
 								toast.success($i18n.t('Copied to clipboard'));
@@ -2661,25 +2685,25 @@
 						}}
 						aria-label={$i18n.t('Copy')}
 					>
-						<Icon name="copy" size={11} strokeWidth={1.4} />
+						<Icon name="copy" class="size-2.75" strokeWidth={1.4} />
 					</button>
 				</Tooltip>
 			{/if}
 			<Tooltip content={$i18n.t('Download')}>
 				<button
-					class="shrink-0 flex h-5 w-5 items-center justify-center rounded transition-colors duration-100 text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200"
+					class="shrink-0 flex h-5 w-5 items-center justify-center rounded transition-colors duration-100 text-base-500 dark:text-base-400 hover:text-base-800 dark:hover:text-base-200"
 					on:click={() => selectedFile && downloadFile(selectedFile)}
 					aria-label={$i18n.t('Download')}
 				>
-					<Icon name="download" size={11} strokeWidth={1.4} />
+					<Icon name="download" class="size-2.75" strokeWidth={1.4} />
 				</button>
 			</Tooltip>
 
-			{#if getFileExt(selectedFile) === 'xlsx' && selectedTerminal}
+			{#if getFileExt(selectedFile) === 'xlsx' && selectedMachine}
 				<Tooltip content={$i18n.t('Save')}>
 					<button
 						type="button"
-						class="shrink-0 flex h-5 w-5 items-center justify-center rounded transition-colors duration-100 text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200 disabled:opacity-30 disabled:hover:bg-transparent"
+						class="shrink-0 flex h-5 w-5 items-center justify-center rounded transition-colors duration-100 text-base-500 dark:text-base-400 hover:text-base-800 dark:hover:text-base-200 disabled:opacity-30 disabled:hover:bg-transparent"
 						on:click={() => commentPreviewRef?.save().catch((error) => toast.error(String(error)))}
 						disabled={saving || !dirty || !selectedFileWritable}
 						aria-label={$i18n.t('Save')}
@@ -2687,7 +2711,7 @@
 						{#if saving}
 							<Spinner className="size-3.5" />
 						{:else}
-							<Icon name="check" size={11} strokeWidth={1.7} />
+							<Icon name="check" class="size-2.75" strokeWidth={1.7} />
 						{/if}
 					</button>
 				</Tooltip>
@@ -2697,7 +2721,7 @@
 				{#if isHtml && showRaw}
 					<Tooltip content={$i18n.t('Save')}>
 						<button
-							class="shrink-0 flex h-5 w-5 items-center justify-center rounded transition-colors duration-100 text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200 disabled:opacity-30 disabled:hover:bg-transparent"
+							class="shrink-0 flex h-5 w-5 items-center justify-center rounded transition-colors duration-100 text-base-500 dark:text-base-400 hover:text-base-800 dark:hover:text-base-200 disabled:opacity-30 disabled:hover:bg-transparent"
 							on:click={() =>
 								filePreviewRef?.saveCodeFile().catch((error) => toast.error(String(error)))}
 							disabled={saving || !selectedFileWritable}
@@ -2706,7 +2730,7 @@
 							{#if saving}
 								<Spinner className="size-3.5" />
 							{:else}
-								<Icon name="check" size={11} strokeWidth={1.7} />
+								<Icon name="check" class="size-2.75" strokeWidth={1.7} />
 							{/if}
 						</button>
 					</Tooltip>
@@ -2715,7 +2739,7 @@
 				{:else if isMarkdown}
 					<Tooltip content={$i18n.t('Save')}>
 						<button
-							class="shrink-0 flex h-5 w-5 items-center justify-center rounded transition-colors duration-100 text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200 disabled:opacity-30 disabled:hover:bg-transparent"
+							class="shrink-0 flex h-5 w-5 items-center justify-center rounded transition-colors duration-100 text-base-500 dark:text-base-400 hover:text-base-800 dark:hover:text-base-200 disabled:opacity-30 disabled:hover:bg-transparent"
 							on:click={() =>
 								filePreviewRef?.saveCodeFile().catch((error) => toast.error(String(error)))}
 							disabled={saving || !selectedFileWritable}
@@ -2724,14 +2748,14 @@
 							{#if saving}
 								<Spinner className="size-3.5" />
 							{:else}
-								<Icon name="check" size={11} strokeWidth={1.7} />
+								<Icon name="check" class="size-2.75" strokeWidth={1.7} />
 							{/if}
 						</button>
 					</Tooltip>
 				{:else if showRaw || (!isCsv && !isJson && !isSvg && !isNotebook) || dirty}
 					<Tooltip content={$i18n.t('Save')}>
 						<button
-							class="shrink-0 flex h-5 w-5 items-center justify-center rounded transition-colors duration-100 text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200 disabled:opacity-30 disabled:hover:bg-transparent"
+							class="shrink-0 flex h-5 w-5 items-center justify-center rounded transition-colors duration-100 text-base-500 dark:text-base-400 hover:text-base-800 dark:hover:text-base-200 disabled:opacity-30 disabled:hover:bg-transparent"
 							on:click={() =>
 								filePreviewRef?.saveCodeFile().catch((error) => toast.error(String(error)))}
 							disabled={saving || !selectedFileWritable}
@@ -2740,7 +2764,7 @@
 							{#if saving}
 								<Spinner className="size-3.5" />
 							{:else}
-								<Icon name="check" size={11} strokeWidth={1.7} />
+								<Icon name="check" class="size-2.75" strokeWidth={1.7} />
 							{/if}
 						</button>
 					</Tooltip>
@@ -2750,17 +2774,18 @@
 
 		{#if !selectedFile && showSearch}
 			<div
-				class="flex h-8 shrink-0 items-center gap-1.5 border-b border-gray-50 px-3 dark:border-gray-850/30"
+				class="flex h-8 shrink-0 items-center gap-1.5 border-b border-base-200/40 px-3 dark:border-base-850/20"
 			>
-				<Icon name="search" size={13} strokeWidth={1.5} class="shrink-0 text-gray-400" />
+				<Icon name="search" strokeWidth={1.5} class="size-3.25 shrink-0 text-base-400" />
 				<input
 					bind:this={searchInput}
 					type="text"
-					class="min-w-0 flex-1 border-none bg-transparent text-xs text-gray-800 outline-none placeholder:text-gray-400 dark:text-gray-200 dark:placeholder:text-gray-600"
+					class="min-w-0 flex-1 border-none bg-transparent text-xs text-base-800 outline-none placeholder:text-base-400 dark:text-base-200 dark:placeholder:text-base-600"
 					placeholder={$i18n.t('Search files and contents')}
 					aria-label={$i18n.t('Search files and contents')}
 					bind:value={searchQuery}
 					on:keydown={(event) => {
+						if (event.isComposing || event.keyCode === 229) return;
 						if (event.key === 'Escape') {
 							event.preventDefault();
 							event.stopPropagation();
@@ -2770,18 +2795,21 @@
 				/>
 				{#if searchQuery}
 					<button
-						class="flex shrink-0 items-center text-gray-400 transition hover:text-gray-600 dark:hover:text-gray-300"
-						on:click={() => (searchQuery = '')}
+						class="flex shrink-0 items-center text-base-400 transition hover:text-base-600 dark:hover:text-base-300"
+						on:click={() => {
+							searchQuery = '';
+							searchInput?.focus();
+						}}
 						aria-label={$i18n.t('Clear search')}
 					>
-						<Icon name="xmark" size={11} strokeWidth={1.5} />
+						<Icon name="xmark" class="size-2.75" strokeWidth={1.5} />
 					</button>
 				{/if}
 			</div>
 		{/if}
 
 		{#if pinnedComparison}
-			<div class="flex shrink-0 items-center gap-2 px-3 py-1.5 text-xs text-gray-500">
+			<div class="flex shrink-0 items-center gap-2 px-3 py-1.5 text-xs text-base-500">
 				<Tooltip content={pinnedComparison.path}>
 					<span class="block max-w-[16rem] truncate"
 						>{$i18n.t('Comparing with {{name}}', { name: pinnedComparison.name })}</span
@@ -2789,16 +2817,16 @@
 				</Tooltip>
 				<button
 					type="button"
-					class="shrink-0 hover:text-gray-900 dark:hover:text-white"
+					class="shrink-0 hover:text-base-900 dark:hover:text-base-0"
 					aria-label={$i18n.t('Clear comparison selection')}
-					on:click={() => (pinnedComparison = null)}><Icon name="xmark" size={12} /></button
+					on:click={() => (pinnedComparison = null)}><Icon name="xmark" class="size-3" /></button
 				>
 			</div>
 		{/if}
 
 		{#if diskChanged}<div
 				role="status"
-				class="flex flex-wrap items-center gap-2 px-2 py-1.5 text-xs text-gray-500 dark:text-gray-400"
+				class="flex flex-wrap items-center gap-2 px-2 py-1.5 text-xs text-base-500 dark:text-base-400"
 			>
 				{$i18n.t('File updated on disk. Your local changes are preserved.')}
 				<button
@@ -2817,8 +2845,8 @@
 		<div
 			bind:this={viewerRoot}
 			use:selectFilesByDrag
-			class:pb-8={!selectedFile && !isSearching && selectedCount > 0}
 			class="flex-1 overflow-y-auto min-h-0 min-w-0"
+			style:padding-bottom={listPadding}
 			on:scroll|capture={() => {
 				fileAsk = null;
 			}}
@@ -2846,8 +2874,7 @@
 			{#if selectedFile !== null}
 				{#if showGitDiff}
 					<FileGitDiff
-						connection={gitConnection}
-						{chatId}
+						target={gitTarget}
 						root={gitStatus?.root ?? currentPath}
 						file={currentGitFile}
 						active={active && !fileLoading}
@@ -2857,8 +2884,8 @@
 					/>
 				{/if}
 				<div class="h-full" class:hidden={showGitDiff}>
-					{#if supportsComments(selectedFile) && selectedTerminal}
-						{#key `${selectedTerminal.url}|${selectedTerminal.key}|${chatId}|${selectedFile}|${commentGeneration}`}
+					{#if supportsComments(selectedFile) && selectedMachine}
+						{#key `${selectedMachine.baseUrl}|${selectedMachine.context.modelId}|${selectedMachine.key}|${chatId}|${selectedFile}|${commentGeneration}`}
 							<CommentFilePreview
 								bind:this={commentPreviewRef}
 								bind:dirty
@@ -2866,12 +2893,11 @@
 								readOnly={!selectedFileWritable}
 								onSaved={(preview) => {
 									diskChanged = false;
+									selectedFileVersion = '';
 									onViewChange?.({ ...captureView(), preview, dirty: preview?.dirty ?? false });
 								}}
 								path={selectedFile}
-								baseUrl={selectedTerminal.url}
-								apiKey={selectedTerminal.key}
-								{chatId}
+								target={selectedMachine}
 								targetPage={documentTargetPage}
 								initialSheet={selectedExcelSheet}
 								onReady={() => {
@@ -2905,22 +2931,10 @@
 							{fileModelData}
 							{fileDocxData}
 							{fileContent}
-							{fileOfficeHtml}
 							{fileOfficeSlides}
 							targetPage={documentTargetPage}
-							{excelSheetNames}
-							{selectedExcelSheet}
 							searchTarget={fileSearchTarget}
-							onSheetChange={async (sheet) => {
-								if (!excelWorkbook) return;
-								selectedExcelSheet = sheet;
-								const { excelToTable } = await import('$lib/utils/excelToTable');
-								const result = await excelToTable(excelWorkbook.Sheets[sheet]);
-								const DOMPurify = (await import('dompurify')).default;
-								fileOfficeHtml = DOMPurify.sanitize(result.html, { ADD_ATTR: ['target'] });
-							}}
-							baseUrl={previewBaseUrl}
-							apiKey={selectedTerminal?.key ?? ''}
+							target={selectedMachine}
 							overlay={overlay || isDraggingHandle}
 							onSave={saveFile}
 						/>
@@ -2930,33 +2944,33 @@
 				{#if isSearching}
 					{#if matchLoading}
 						<div class="flex h-full items-center justify-center">
-							<Spinner className="size-3.5 text-gray-400 dark:text-gray-500" />
+							<Spinner className="size-3.5 text-base-400 dark:text-base-500" />
 						</div>
 					{:else if matchError}
 						<div class="flex h-full items-center justify-center p-6 text-center">
-							<div class="text-xs text-gray-400 dark:text-gray-500">{matchError}</div>
+							<div class="text-xs text-base-400 dark:text-base-500">{matchError}</div>
 						</div>
 					{:else if !matchResults?.length}
 						<div class="flex h-full items-center justify-center p-6 text-center">
-							<div class="text-xs text-gray-400 dark:text-gray-500">{$i18n.t('No matches')}</div>
+							<div class="text-xs text-base-400 dark:text-base-500">{$i18n.t('No matches')}</div>
 						</div>
 					{:else}
 						{#if filenameMatches.length > 0}
 							<div
-								class="px-2 pt-1 pb-0.5 text-[0.625rem] font-medium uppercase tracking-wide text-gray-400 dark:text-gray-600"
+								class="px-2 pt-1 pb-0.5 text-[0.625rem] font-medium uppercase tracking-wide text-base-400 dark:text-base-600"
 							>
 								{$i18n.t('Filename matches')}
 							</div>
 							{#each filenameMatches as match (match.path)}
 								<button
-									class="flex h-7 w-full items-center gap-2 rounded-lg px-2 text-left transition-colors duration-75 hover:bg-gray-50 dark:hover:bg-white/4"
+									class="flex h-7 w-full items-center gap-2 rounded-lg px-2 text-start transition-colors duration-75 hover:bg-base-50 dark:hover:bg-base-0/4"
 									on:click={() => openFileMatch(match)}
 								>
 									<FileTypeIcon name={match.name} type={match.type} />
-									<span class="min-w-0 flex-1 truncate text-xs text-gray-800 dark:text-gray-200">
+									<span class="min-w-0 flex-1 truncate text-xs text-base-800 dark:text-base-200">
 										{match.name}
 										{#if relativeParentPath(match.relative_path)}
-											<span class="ml-1.5 text-[0.6875rem] text-gray-400 dark:text-gray-600">
+											<span class="ms-1.5 text-[0.6875rem] text-base-400 dark:text-base-600">
 												{relativeParentPath(match.relative_path)}
 											</span>
 										{/if}
@@ -2965,19 +2979,19 @@
 								{#if match.content_matches.length > 0}
 									{@const preview = match.content_matches[0]}
 									<button
-										class="flex h-6 w-full items-center gap-2 rounded-lg pl-8 pr-2 text-left transition-colors duration-75 hover:bg-gray-50 dark:hover:bg-white/4"
+										class="flex h-6 w-full items-center gap-2 rounded-lg ps-8 pe-2 text-start transition-colors duration-75 hover:bg-base-50 dark:hover:bg-base-0/4"
 										on:click={() => openContentMatch(match, preview)}
 									>
 										<span
-											class="w-6 shrink-0 text-right font-mono text-[0.625rem] text-gray-400 dark:text-gray-600"
+											class="w-6 shrink-0 text-end font-mono text-[0.625rem] text-base-400 dark:text-base-600"
 											>{preview.line}</span
 										>
 										<span
-											class="min-w-0 flex-1 truncate font-mono text-[0.6875rem] text-gray-500 dark:text-gray-500"
+											class="min-w-0 flex-1 truncate font-mono text-[0.6875rem] text-base-500 dark:text-base-500"
 											>{preview.text}</span
 										>
 										{#if match.content_matches.length > 1}
-											<span class="shrink-0 text-[0.625rem] text-gray-400 dark:text-gray-600">
+											<span class="shrink-0 text-[0.625rem] text-base-400 dark:text-base-600">
 												+{match.content_matches.length - 1}
 											</span>
 										{/if}
@@ -2988,20 +3002,20 @@
 
 						{#if contentOnlyMatches.length > 0}
 							<div
-								class="px-2 pt-2 pb-0.5 text-[0.625rem] font-medium uppercase tracking-wide text-gray-400 dark:text-gray-600"
+								class="px-2 pt-2 pb-0.5 text-[0.625rem] font-medium uppercase tracking-wide text-base-400 dark:text-base-600"
 							>
 								{$i18n.t('Content matches')}
 							</div>
 							{#each contentOnlyMatches as match (match.path)}
 								<button
-									class="flex h-7 w-full items-center gap-2 rounded-lg px-2 text-left transition-colors duration-75 hover:bg-gray-50 dark:hover:bg-white/4"
+									class="flex h-7 w-full items-center gap-2 rounded-lg px-2 text-start transition-colors duration-75 hover:bg-base-50 dark:hover:bg-base-0/4"
 									on:click={() => openFileMatch(match)}
 								>
 									<FileTypeIcon name={match.name} type={match.type} />
-									<span class="min-w-0 flex-1 truncate text-xs text-gray-800 dark:text-gray-200">
+									<span class="min-w-0 flex-1 truncate text-xs text-base-800 dark:text-base-200">
 										{match.name}
 										{#if relativeParentPath(match.relative_path)}
-											<span class="ml-1.5 text-[0.6875rem] text-gray-400 dark:text-gray-600">
+											<span class="ms-1.5 text-[0.6875rem] text-base-400 dark:text-base-600">
 												{relativeParentPath(match.relative_path)}
 											</span>
 										{/if}
@@ -3010,19 +3024,19 @@
 								{#if match.content_matches.length > 0}
 									{@const preview = match.content_matches[0]}
 									<button
-										class="flex h-6 w-full items-center gap-2 rounded-lg pl-8 pr-2 text-left transition-colors duration-75 hover:bg-gray-50 dark:hover:bg-white/4"
+										class="flex h-6 w-full items-center gap-2 rounded-lg ps-8 pe-2 text-start transition-colors duration-75 hover:bg-base-50 dark:hover:bg-base-0/4"
 										on:click={() => openContentMatch(match, preview)}
 									>
 										<span
-											class="w-6 shrink-0 text-right font-mono text-[0.625rem] text-gray-400 dark:text-gray-600"
+											class="w-6 shrink-0 text-end font-mono text-[0.625rem] text-base-400 dark:text-base-600"
 											>{preview.line}</span
 										>
 										<span
-											class="min-w-0 flex-1 truncate font-mono text-[0.6875rem] text-gray-500 dark:text-gray-500"
+											class="min-w-0 flex-1 truncate font-mono text-[0.6875rem] text-base-500 dark:text-base-500"
 											>{preview.text}</span
 										>
 										{#if match.content_matches.length > 1}
-											<span class="shrink-0 text-[0.625rem] text-gray-400 dark:text-gray-600">
+											<span class="shrink-0 text-[0.625rem] text-base-400 dark:text-base-600">
 												+{match.content_matches.length - 1}
 											</span>
 										{/if}
@@ -3037,7 +3051,7 @@
 									<Spinner className="size-3" />
 								{:else if matchLoadMoreError}
 									<button
-										class="text-[0.6875rem] text-gray-400 transition-colors duration-75 hover:text-gray-600 dark:text-gray-600 dark:hover:text-gray-400"
+										class="text-[0.6875rem] text-base-400 transition-colors duration-75 hover:text-base-600 dark:text-base-600 dark:hover:text-base-400"
 										on:click={() => {
 											matchLoadMoreError = false;
 											void loadMoreMatches();
@@ -3049,27 +3063,27 @@
 					{/if}
 				{:else if uploading}
 					<div
-						class="flex h-full items-center justify-center gap-2 p-4 text-center text-xs text-gray-500"
+						class="flex h-full items-center justify-center gap-2 p-4 text-center text-xs text-base-500"
 					>
 						<Spinner className="size-4" />
 						{$i18n.t('Uploading...')}
 					</div>
-				{:else if loading || (effectiveTerminalId && $terminalServers === null)}
+				{:else if loading || (effectiveMachineId && $machines === null)}
 					<div class="flex h-full items-center justify-center">
-						<Spinner className="size-3.5 text-gray-400 dark:text-gray-500" />
+						<Spinner className="size-3.5 text-base-400 dark:text-base-500" />
 					</div>
 				{:else if error}
 					<div class="flex h-full items-center justify-center p-4 text-center text-xs">{error}</div>
 				{:else if visibleEntries.length === 0 && !creatingFolder && !creatingFile}
 					<div class="flex h-full items-center justify-center p-6 text-center">
-						<div class="text-xs text-gray-400 dark:text-gray-500">
+						<div class="text-xs text-base-400 dark:text-base-500">
 							{$i18n.t('This folder is empty')}
 						</div>
 					</div>
 				{/if}
 
-				{#if !isSearching && !loading && !error && !uploading && !(effectiveTerminalId && $terminalServers === null)}
-					{#if visibleEntries.length > 0 || creatingFolder || creatingFile}
+				{#if !isSearching && !loading && !error && !uploading && !(effectiveMachineId && $machines === null)}
+					{#if seen && (visibleEntries.length > 0 || creatingFolder || creatingFile)}
 						<ul
 							data-file-list
 							class={viewMode === 'grid'
@@ -3080,7 +3094,7 @@
 								<li
 									class={viewMode === 'grid'
 										? 'order-last flex h-24 min-w-0 flex-col items-center gap-0.5 rounded-xl px-1 py-2'
-										: 'flex h-7 items-center gap-1.5 pl-[26px] pr-2'}
+										: 'flex h-7 items-center gap-1.5 ps-[26px] pe-2'}
 								>
 									{#if viewMode === 'grid'}
 										<FileGridIcon
@@ -3094,11 +3108,12 @@
 										bind:this={newFolderInput}
 										bind:value={newFolderName}
 										class={viewMode === 'grid'
-											? 'w-full min-w-0 rounded bg-transparent py-0.5 text-center text-xs text-gray-800 outline-hidden ring-1 ring-blue-500 dark:text-gray-200'
+											? 'w-full min-w-0 rounded bg-transparent py-0.5 text-center text-xs text-base-800 outline-hidden ring-1 ring-blue-500 dark:text-base-200'
 											: 'min-w-0 flex-1 bg-transparent py-0.5 text-xs outline-hidden'}
 										placeholder={$i18n.t('Folder name')}
 										aria-label={$i18n.t('Folder name')}
 										on:keydown={(e) => {
+											if (e.isComposing || e.keyCode === 229) return;
 											if (e.key === 'Enter') submitNewFolder();
 											if (e.key === 'Escape') {
 												creatingFolder = false;
@@ -3113,7 +3128,7 @@
 								<li
 									class={viewMode === 'grid'
 										? 'order-last flex h-24 min-w-0 flex-col items-center gap-0.5 rounded-xl px-1 py-2'
-										: 'flex h-7 items-center gap-1.5 pl-[26px] pr-2'}
+										: 'flex h-7 items-center gap-1.5 ps-[26px] pe-2'}
 								>
 									{#if viewMode === 'list'}
 										<FileTypeIcon name={newFileName} type="file" />
@@ -3124,11 +3139,12 @@
 										bind:this={newFileInput}
 										bind:value={newFileName}
 										class={viewMode === 'grid'
-											? 'w-full min-w-0 rounded bg-transparent py-0.5 text-center text-xs text-gray-800 outline-hidden ring-1 ring-blue-500 dark:text-gray-200'
+											? 'w-full min-w-0 rounded bg-transparent py-0.5 text-center text-xs text-base-800 outline-hidden ring-1 ring-blue-500 dark:text-base-200'
 											: 'min-w-0 flex-1 bg-transparent py-0.5 text-xs outline-hidden'}
 										placeholder={$i18n.t('File name')}
 										aria-label={$i18n.t('File name')}
 										on:keydown={(e) => {
+											if (e.isComposing || e.keyCode === 229) return;
 											if (e.key === 'Enter') submitNewFile();
 											if (e.key === 'Escape') {
 												creatingFile = false;
@@ -3152,9 +3168,8 @@
 									expanded={expandedDirs.has(entry.fullPath)}
 									loadingChildren={loadingDirs.has(entry.fullPath)}
 									folderContentsVersion={loadGeneration}
-									terminalUrl={selectedTerminal.url}
-									terminalKey={selectedTerminal.key}
-									terminalSessionId={chatId ?? undefined}
+									target={selectedMachine}
+									machineSessionId={chatId ?? undefined}
 									selected={selectedEntries.has(entry.fullPath)}
 									{selectionMode}
 									selectedPaths={selectedEntries}
@@ -3198,47 +3213,56 @@
 
 		<!-- Float above the list footer without moving the rows. -->
 		{#if !selectedFile && !isSearching && (selectingFiles ? keepSelectionToolbar : selectedCount > 0)}
-			<div class="relative z-10 h-0 shrink-0">
-				<div class="absolute inset-x-0 bottom-0 bg-white dark:bg-gray-900">
-					<BulkActionBar
-						count={selectedCount}
-						{canCompare}
-						onCompare={() => {
-							if (canCompare)
-								openComparison([
-									comparisonFile(comparisonEntries[0]),
-									comparisonFile(comparisonEntries[1])
-								]);
-						}}
-						canDelete={selectedEntriesWritable}
-						onDelete={() => {
-							deleteTarget = { path: '__bulk__', name: `${selectedCount} items` };
-							showDeleteConfirm = true;
-						}}
-						onDownload={bulkDownload}
-						onSelectAll={selectAll}
-						onClear={clearSelection}
-					/>
+			<!-- Above the folder composer's fade, which is painted later at z-10. -->
+			<div class="relative z-20 h-0 shrink-0">
+				<!-- A centred 1.5rem pill, 1rem off the list's bottom, or on a folder page 1rem above
+				the input, inside the top of the composer's 2rem fade. -->
+				<div
+					class="pointer-events-none absolute inset-x-0 flex justify-center px-2"
+					style:bottom="max(1rem, calc({composerSpace} - 1rem))"
+				>
+					<div
+						class="pointer-events-auto min-w-0 rounded-full bg-base-0 shadow-sm ring-1 ring-base-100 dark:bg-base-850 dark:ring-base-800"
+					>
+						<BulkActionBar
+							count={selectedCount}
+							{canCompare}
+							onCompare={() => {
+								if (canCompare)
+									openComparison([
+										comparisonFile(comparisonEntries[0]),
+										comparisonFile(comparisonEntries[1])
+									]);
+							}}
+							canDelete={selectedEntriesWritable}
+							onDelete={() => {
+								deleteTarget = { path: '__bulk__', name: `${selectedCount} items` };
+								showDeleteConfirm = true;
+							}}
+							onDownload={bulkDownload}
+							onSelectAll={selectAll}
+							onClear={clearSelection}
+						/>
+					</div>
 				</div>
 			</div>
 		{/if}
 
 		{#if onSelectDirectory}
-			<div class="shrink-0 border-t border-gray-50 pt-3 dark:border-gray-850/30">
-				{#if gitAvailable && showCloneRepository && selectedTerminal}
-					{#key `${effectiveTerminalId}:${chatId}`}
+			<div class="shrink-0 border-t border-base-200/40 pt-3 dark:border-base-850/20">
+				{#if gitAvailable && showCloneRepository && selectedMachine}
+					{#key `${effectiveMachineId}:${chatId}`}
 						<CloneRepository
-							terminal={selectedTerminal}
-							{chatId}
+							machine={selectedMachine}
 							directory={currentPath}
 							disabled={loading || !!error || !savedPathLoaded || !currentWritable}
 							onCancel={() => (showCloneRepository = false)}
 							onCloned={async (path) => {
-								const selector = effectiveTerminalId,
+								const selector = effectiveMachineId,
 									session = chatId;
 								showCloneRepository = false;
 								await loadDir(path);
-								if (!disposed && selector === effectiveTerminalId && session === chatId)
+								if (!disposed && selector === effectiveMachineId && session === chatId)
 									onSelectDirectory?.(path);
 							}}
 						/>
@@ -3248,7 +3272,7 @@
 						{#if gitAvailable}
 							<button
 								type="button"
-								class="mr-auto flex h-7 items-center gap-1.5 rounded-lg px-2 text-xs hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-gray-850"
+								class="me-auto flex h-7 items-center gap-1.5 rounded-lg px-2 text-xs hover:bg-base-100 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-base-850"
 								disabled={loading ||
 									!!error ||
 									!savedPathLoaded ||
@@ -3256,13 +3280,13 @@
 									!!selectedFile}
 								on:click={() => (showCloneRepository = true)}
 							>
-								<Icon name="git-branch" size={14} />
+								<Icon name="git-branch" class="size-3.5" />
 								{$i18n.t('Clone repository')}
 							</button>
 						{/if}
 						<button
 							type="button"
-							class="flex h-7 items-center rounded-lg bg-gray-900 px-2 text-xs text-white hover:bg-black disabled:cursor-not-allowed disabled:opacity-50 dark:bg-gray-100 dark:text-gray-900 dark:hover:bg-white"
+							class="flex h-7 items-center rounded-lg bg-base-900 px-2 text-xs text-base-0 hover:bg-base-1000 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-base-100 dark:text-base-900 dark:hover:bg-base-0"
 							disabled={loading || !!error || !savedPathLoaded || !!selectedFile}
 							on:click={() => onSelectDirectory?.(currentPath)}
 							>{$i18n.t('Use this directory')}</button
@@ -3276,22 +3300,23 @@
 		{#if showTerminalDock && !onSelectDirectory}
 			<div
 				class:hidden={!hasSessions}
-				class="shrink-0 border-t border-gray-50 dark:border-gray-850/30"
+				class="shrink-0 border-t border-base-200/40 dark:border-base-850/20"
 			>
 				{#if terminalExpanded}
 					<!-- Drag handle (at top of panel) -->
 					<!-- svelte-ignore a11y-no-static-element-interactions -->
 					<div class="relative cursor-row-resize group" on:mousedown={onHandleMouseDown}>
 						<div
-							class="h-px bg-transparent group-hover:bg-black/10 dark:group-hover:bg-white/10 transition"
+							class="h-px bg-transparent group-hover:bg-base-1000/10 dark:group-hover:bg-base-0/10 transition"
 						/>
 						<div class="absolute inset-x-0 -top-1.5 -bottom-1.5" />
 					</div>
 				{/if}
 
-				{#key JSON.stringify([chatId, effectiveTerminalId])}
+				{#key JSON.stringify([chatId, effectiveMachineId, modelId])}
 					<TerminalDock
-						terminalId={effectiveTerminalId}
+						{modelId}
+						machineId={effectiveMachineId}
 						{active}
 						bind:hasSessions
 						overlay={overlay || isDraggingHandle}
@@ -3317,90 +3342,90 @@
 
 		{#if directoryMenu}
 			<div
+				use:positionDirectoryMenu={directoryMenu}
 				class="fixed z-[9999999]"
-				style="left: {directoryMenu.x}px; top: {directoryMenu.y}px;"
 				on:click|stopPropagation
 			>
 				<DropdownMenu className="min-w-[9.375rem]">
 					<button
 						type="button"
-						class="select-none flex h-7 w-full items-center gap-2 rounded-lg px-2 text-xs hover:bg-gray-50/40 dark:hover:bg-white/4 transition"
+						class="select-none flex h-7 w-full items-center gap-2 rounded-lg px-2 text-xs hover:bg-base-50/40 dark:hover:bg-base-0/4 transition"
 						on:click={() => {
 							closeDirectoryMenu();
 							refreshBrowser();
 						}}
 					>
-						<Icon name="refresh" size={14} strokeWidth={1.5} />
+						<Icon name="refresh" class="size-3.5" strokeWidth={1.5} />
 						<span>{$i18n.t('Refresh')}</span>
 					</button>
 					<button
 						type="button"
-						class="select-none flex h-[1.6875rem] w-full cursor-pointer items-center gap-2 rounded-xl bg-transparent px-2 text-xs hover:text-gray-900 dark:hover:text-gray-100 disabled:opacity-40"
+						class="select-none flex h-[1.6875rem] w-full cursor-pointer items-center gap-2 rounded-xl bg-transparent px-2 text-xs hover:text-base-900 dark:hover:text-base-100 disabled:opacity-40"
 						disabled={!currentWritable}
 						on:click={() => {
 							closeDirectoryMenu();
 							startNewFile();
 						}}
 					>
-						<Icon name="file-plus" size={14} strokeWidth={1.5} />
+						<Icon name="file-plus" class="size-3.5" strokeWidth={1.5} />
 						<span>{$i18n.t('New File')}</span>
 					</button>
 					<button
 						type="button"
-						class="select-none flex h-[1.6875rem] w-full cursor-pointer items-center gap-2 rounded-xl bg-transparent px-2 text-xs hover:text-gray-900 dark:hover:text-gray-100 disabled:opacity-40"
+						class="select-none flex h-[1.6875rem] w-full cursor-pointer items-center gap-2 rounded-xl bg-transparent px-2 text-xs hover:text-base-900 dark:hover:text-base-100 disabled:opacity-40"
 						disabled={!currentWritable}
 						on:click={() => {
 							closeDirectoryMenu();
 							startNewFolder();
 						}}
 					>
-						<Icon name="folder-plus" size={14} strokeWidth={1.5} />
+						<Icon name="folder-plus" class="size-3.5" strokeWidth={1.5} />
 						<span>{$i18n.t('New Folder')}</span>
 					</button>
 					<button
 						type="button"
-						class="select-none flex h-7 w-full items-center gap-2 rounded-lg px-2 text-xs hover:bg-gray-50/40 dark:hover:bg-white/4 transition disabled:opacity-40 disabled:hover:bg-transparent"
+						class="select-none flex h-7 w-full items-center gap-2 rounded-lg px-2 text-xs hover:bg-base-50/40 dark:hover:bg-base-0/4 transition disabled:opacity-40 disabled:hover:bg-transparent"
 						disabled={!currentWritable}
 						on:click={() => {
 							closeDirectoryMenu();
 							openUploadPicker();
 						}}
 					>
-						<Icon name="upload-tray" size={14} strokeWidth={1.5} />
+						<Icon name="upload-tray" class="size-3.5" strokeWidth={1.5} />
 						<span>{$i18n.t('Upload')}</span>
 					</button>
 					<button
 						type="button"
-						class="select-none flex h-7 w-full items-center gap-2 rounded-lg px-2 text-xs hover:bg-gray-50/40 dark:hover:bg-white/4 transition disabled:opacity-40 disabled:hover:bg-transparent"
+						class="select-none flex h-7 w-full items-center gap-2 rounded-lg px-2 text-xs hover:bg-base-50/40 dark:hover:bg-base-0/4 transition disabled:opacity-40 disabled:hover:bg-transparent"
 						disabled={!currentWritable}
 						on:click={() => {
 							closeDirectoryMenu();
 							openUploadPicker(true);
 						}}
 					>
-						<Icon name="folder-upload" size={14} strokeWidth={1.5} />
+						<Icon name="folder-upload" class="size-3.5" strokeWidth={1.5} />
 						<span>{$i18n.t('Upload Folder')}</span>
 					</button>
 					<button
 						type="button"
-						class="select-none flex h-7 w-full items-center gap-2 rounded-lg px-2 text-xs hover:bg-gray-50/40 dark:hover:bg-white/4 transition"
+						class="select-none flex h-7 w-full items-center gap-2 rounded-lg px-2 text-xs hover:bg-base-50/40 dark:hover:bg-base-0/4 transition"
 						on:click={() => {
 							closeDirectoryMenu();
 							downloadFile(currentPath);
 						}}
 					>
-						<Icon name="download-tray" size={14} strokeWidth={1.5} />
+						<Icon name="download-tray" class="size-3.5" strokeWidth={1.5} />
 						<span>{$i18n.t('Download')}</span>
 					</button>
 					<button
 						type="button"
-						class="select-none flex h-7 w-full items-center gap-2 rounded-lg px-2 text-xs hover:bg-gray-50/40 dark:hover:bg-white/4 transition"
+						class="select-none flex h-7 w-full items-center gap-2 rounded-lg px-2 text-xs hover:bg-base-50/40 dark:hover:bg-base-0/4 transition"
 						on:click={() => {
 							closeDirectoryMenu();
 							toggleHidden();
 						}}
 					>
-						<Icon name={showHidden ? 'eye-off' : 'eye'} size={14} strokeWidth={1.5} />
+						<Icon name={showHidden ? 'eye-off' : 'eye'} class="size-3.5" strokeWidth={1.5} />
 						<span>{showHidden ? $i18n.t('Hide Hidden Files') : $i18n.t('Show Hidden Files')}</span>
 					</button>
 				</DropdownMenu>
@@ -3414,13 +3439,13 @@
 		<form
 			use:positionFileAsk={fileAsk.anchor}
 			data-file-ask
-			class="fixed z-50 w-80 max-w-[calc(100vw-1.5rem)] rounded-2xl bg-white pt-3 pl-3 pr-2 pb-2 shadow-[0_16px_40px_-28px_rgba(0,0,0,0.55)] ring-1 ring-black/5 dark:bg-gray-850 dark:text-white dark:ring-white/10"
+			class="fixed z-50 w-80 max-w-[calc(100vw-1.5rem)] rounded-2xl bg-base-0 pt-3 ps-3 pe-2 pb-2 shadow-[0_16px_40px_-28px_rgba(0,0,0,0.55)] ring-1 ring-base-1000/5 dark:bg-base-850 dark:text-base-0 dark:ring-base-0/10"
 			aria-label={$i18n.t('Ask about this file')}
 			on:submit|preventDefault={submitFileAsk}
 		>
 			{#if fileAsk.text}
 				<blockquote
-					class="mb-2 border-l-2 border-gray-200 pl-2 text-xs leading-4 text-gray-500 dark:border-gray-700 dark:text-gray-400"
+					class="mb-2 border-s-2 border-base-200 ps-2 text-xs leading-4 text-base-500 dark:border-base-700 dark:text-base-400"
 				>
 					<span class="line-clamp-3 whitespace-pre-wrap break-words">{fileAsk.text}</span>
 				</blockquote>
@@ -3429,7 +3454,7 @@
 				<textarea
 					id="file-ask-input"
 					rows="1"
-					class="min-w-0 flex-1 resize-none border-0 bg-transparent p-0 text-sm leading-5 text-gray-700 outline-none placeholder:text-gray-400 focus:ring-0 dark:text-gray-300 dark:placeholder:text-gray-500"
+					class="min-w-0 flex-1 resize-none border-0 bg-transparent p-0 text-sm leading-5 text-base-700 outline-none placeholder:text-base-400 focus:ring-0 dark:text-base-300 dark:placeholder:text-base-500"
 					placeholder={$i18n.t('Ask or edit…')}
 					aria-label={$i18n.t('Ask or edit…')}
 					bind:value={fileAskInput}
@@ -3449,8 +3474,8 @@
 					disabled={asking || !fileAskInput.trim()}
 					aria-label={$i18n.t('Send')}
 					class="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full transition-colors {fileAskInput.trim()
-						? 'bg-black text-white hover:bg-gray-900 dark:bg-white dark:text-black dark:hover:bg-gray-100'
-						: 'bg-gray-200 text-white dark:bg-gray-700 dark:text-gray-900'}"
+						? 'bg-base-1000 text-base-0 hover:bg-base-900 dark:bg-base-0 dark:text-base-1000 dark:hover:bg-base-100'
+						: 'bg-base-200 text-base-0 dark:bg-base-700 dark:text-base-900'}"
 				>
 					{#if asking}<Spinner className="size-3.5" />{:else}<ArrowRight
 							className="size-3.5 -rotate-90"

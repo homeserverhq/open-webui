@@ -1,6 +1,7 @@
 import re
 import uuid
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from enum import Enum
 from typing import (
@@ -8,27 +9,16 @@ from typing import (
     Any,
     AsyncGenerator,
     Dict,
-    MutableMapping,
     Optional,
-    cast,
 )
 
-from asgiref.typing import (
-    ASGI3Application,
-    ASGIReceiveCallable,
-    ASGIReceiveEvent,
-    ASGISendCallable,
-    ASGISendEvent,
-)
-from asgiref.typing import (
-    Scope as ASGIScope,
-)
 from loguru import logger
 from open_webui.env import AUDIT_INCLUDED_PATHS, AUDIT_LOG_LEVEL, ENABLE_AUDIT_GET_REQUESTS, MAX_BODY_LOG_SIZE
 from open_webui.models.users import UserModel
 from open_webui.utils.auth import get_current_user, get_http_authorization_cred
 from open_webui.utils.response import normalize_usage
 from starlette.requests import Request
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 if TYPE_CHECKING:
     from loguru import Logger
@@ -116,13 +106,28 @@ class AuditContext:
             self.response_body.extend(chunk[: self.max_body_size - len(self.response_body)])
 
 
-def log_model_usage(request: Request, user: UserModel, model_id: str, usage: Optional[Dict]):
+audit_context: ContextVar[Optional[AuditContext]] = ContextVar('audit_context', default=None)
+
+
+def set_audit_model(model_id: Optional[str]):
+    """Set the model on the request's audit entry. The first call wins, so models run along the way don't replace it."""
+    if context := audit_context.get():
+        context.metadata.setdefault('model_id', model_id)
+
+
+def log_model_usage(
+    request: Request, user: UserModel, model_id: str, usage: Optional[Dict], task: Optional[str] = None
+):
     """Write a model call's usage separately from its originating HTTP request."""
     request_id = getattr(request.state, 'audit_request_id', None)
     if not request_id or not usage:
         return
     try:
         usage = normalize_usage(usage)
+        extra = {'event': 'model_usage', 'request_id': request_id}
+        if task:
+            # Background calls name their task; chat replies carry none.
+            extra['task'] = task
         AuditLogger(logger).write(
             AuditLogEntry(
                 id=str(uuid.uuid4()),
@@ -135,7 +140,7 @@ def log_model_usage(request: Request, user: UserModel, model_id: str, usage: Opt
                 model_id=model_id,
                 usage={key: usage[key] for key in ('input_tokens', 'output_tokens', 'total_tokens') if key in usage},
             ),
-            extra={'event': 'model_usage', 'request_id': request_id},
+            extra=extra,
         )
     except Exception as e:
         logger.error('Failed to log model usage: {}', e)
@@ -161,13 +166,14 @@ class AuditLoggingMiddleware:
 
     def __init__(
         self,
-        app: ASGI3Application,
+        app: ASGIApp,
         *,
         excluded_paths: Optional[list[str]] = None,
         included_paths: Optional[list[str]] = None,
         max_body_size: int = MAX_BODY_LOG_SIZE,
         audit_level: AuditLevel = AuditLevel.NONE,
         audit_get_requests: bool = False,
+        audit_anonymous_requests: bool = False,
     ) -> None:
         self.app = app
         self.audit_logger = AuditLogger(logger)
@@ -181,15 +187,20 @@ class AuditLoggingMiddleware:
         self.audited_methods = set(self.DEFAULT_AUDITED_METHODS)
         if audit_get_requests:
             self.audited_methods.add('GET')
+        self.audit_anonymous_requests = audit_anonymous_requests
         self.audit_level = audit_level
 
         # Paths are fixed for the process lifetime; compile once instead of
         # per request. None means the corresponding mode has nothing to match.
         self._included_pattern = (
-            re.compile(r'^/api(?:/v1)?/(' + '|'.join(self.included_paths) + r')\b') if self.included_paths else None
+            re.compile(r'^(?:/api(?:/v1)?)?/(' + '|'.join(self.included_paths) + r')\b')
+            if self.included_paths
+            else None
         )
         self._excluded_pattern = (
-            re.compile(r'^/api(?:/v1)?/(' + '|'.join(self.excluded_paths) + r')\b') if self.excluded_paths else None
+            re.compile(r'^(?:/api(?:/v1)?)?/(' + '|'.join(self.excluded_paths) + r')\b')
+            if self.excluded_paths
+            else None
         )
 
         if self.included_paths and self.excluded_paths:
@@ -200,14 +211,14 @@ class AuditLoggingMiddleware:
 
     async def __call__(
         self,
-        scope: ASGIScope,
-        receive: ASGIReceiveCallable,
-        send: ASGISendCallable,
+        scope: Scope,
+        receive: Receive,
+        send: Send,
     ) -> None:
         if scope['type'] != 'http':
             return await self.app(scope, receive, send)
 
-        request = Request(scope=cast(MutableMapping, scope))
+        request = Request(scope)
 
         if self._should_skip_auditing(request):
             return await self.app(scope, receive, send)
@@ -217,9 +228,9 @@ class AuditLoggingMiddleware:
         capture_body = not (request.url.path.startswith('/api/v1/auths') or request.url.path.startswith('/oauth/'))
         async with self._audit_context(request) as context:
 
-            async def send_wrapper(message: ASGISendEvent) -> None:
-                if self.audit_level == AuditLevel.REQUEST_RESPONSE and (
-                    capture_body or message['type'] == 'http.response.start'
+            async def send_wrapper(message: Message) -> None:
+                if message['type'] == 'http.response.start' or (
+                    self.audit_level == AuditLevel.REQUEST_RESPONSE and capture_body
                 ):
                     await self._capture_response(message, context)
 
@@ -227,7 +238,7 @@ class AuditLoggingMiddleware:
 
             original_receive = receive
 
-            async def receive_wrapper() -> ASGIReceiveEvent:
+            async def receive_wrapper() -> Message:
                 nonlocal original_receive
                 message = await original_receive()
 
@@ -247,6 +258,7 @@ class AuditLoggingMiddleware:
         async context manager that ensures that an audit log entry is recorded after the request is processed.
         """
         context = AuditContext()
+        audit_context.set(context)
         try:
             yield context
         finally:
@@ -292,9 +304,9 @@ class AuditLoggingMiddleware:
             if path.startswith(endpoint):
                 return False  # Do NOT skip logging for auth endpoints
 
-        # Skip logging if the request is not authenticated
+        # Skip logging anonymous requests unless opted in
         # Token is set by AppHTTPMiddleware from any accepted credential
-        if not getattr(request.state, 'token', None):
+        if not self.audit_anonymous_requests and not getattr(request.state, 'token', None):
             return True
 
         # Whitelist mode: only log paths that match included_paths
@@ -307,12 +319,12 @@ class AuditLoggingMiddleware:
 
         return False
 
-    async def _capture_request(self, message: ASGIReceiveEvent, context: AuditContext):
+    async def _capture_request(self, message: Message, context: AuditContext):
         if message['type'] == 'http.request':
             body = message.get('body', b'')
             context.add_request_chunk(body)
 
-    async def _capture_response(self, message: ASGISendEvent, context: AuditContext):
+    async def _capture_response(self, message: Message, context: AuditContext):
         if message['type'] == 'http.response.start':
             context.metadata['response_status_code'] = message['status']
 
@@ -342,7 +354,7 @@ class AuditLoggingMiddleware:
                 response_status_code=context.metadata.get('response_status_code', None),
                 source_ip=request.client.host if request.client else None,
                 user_agent=request.headers.get('user-agent'),
-                model_id=getattr(request.state, 'model_id', None),
+                model_id=context.metadata.get('model_id'),
                 request_object=request_body,
                 response_object=response_body,
             )

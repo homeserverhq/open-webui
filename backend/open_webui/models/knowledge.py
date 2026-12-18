@@ -4,7 +4,7 @@ import uuid
 from typing import Optional
 
 from open_webui.models.notifications import emit_changes
-from open_webui.config import RAG_FILE_CONTENT_SEARCH_MAX_CHARS
+from open_webui.config import FILE_CONTENT_SEARCH_MAX_CHARS
 from open_webui.models.comments import delete_resource_comments
 from open_webui.internal.db import Base, JSONField, get_async_db_context
 from open_webui.models.access_grants import AccessGrantModel, AccessGrants
@@ -311,13 +311,16 @@ class KnowledgeTable:
                             )
                         )
 
+                    if filter.get('owner_ids'):
+                        stmt = stmt.filter(Knowledge.user_id.in_(filter['owner_ids']))
+
                     stmt = AccessGrants.has_permission_filter(
                         db=db,
                         query=stmt,
                         DocumentModel=Knowledge,
                         filter=filter,
                         resource_type='knowledge',
-                        permission='read',
+                        permission=filter.get('permission', 'read'),
                     )
 
                 order_by = (filter or {}).get('order_by')
@@ -371,9 +374,20 @@ class KnowledgeTable:
                         )
                     )
 
-                return KnowledgeListResponse(items=knowledge_bases, total=total)
+            # Stores from connections are listed live, so they join the first page, not the query.
+            filter = filter or {}
+            if not skip and filter.get('view_option') != 'created' and filter.get('source') != 'local':
+                from open_webui.retrieval.external import list_virtual_knowledge
+
+                virtual = await list_virtual_knowledge(filter.get('user_id'), filter.get('query'))
+                knowledge_bases.extend(
+                    KnowledgeUserModel.model_validate({**item.model_dump(), 'file_count': 0}) for item in virtual
+                )
+                total += len(virtual)
+
+            return KnowledgeListResponse(items=knowledge_bases, total=total)
         except Exception as e:
-            print(e)
+            log.exception(e)
             return KnowledgeListResponse(items=[], total=0)
 
     async def search_knowledge_files(
@@ -413,7 +427,7 @@ class KnowledgeTable:
                             # to avoid PostgreSQL "invalid memory alloc request
                             # size" on large extracted-content rows (#24670).
                             content_text = File.data['content'].as_string()
-                            content_text = func.substr(content_text, 1, RAG_FILE_CONTENT_SEARCH_MAX_CHARS)
+                            content_text = func.substr(content_text, 1, FILE_CONTENT_SEARCH_MAX_CHARS)
                             search_filter = or_(
                                 File.filename.ilike(f'%{q}%'),
                                 content_text.ilike(f'%{q}%'),
@@ -454,6 +468,9 @@ class KnowledgeTable:
                 result = await db.execute(stmt)
                 rows = result.all()
 
+                knowledge_ids = list({knowledge.id for _, _, knowledge in rows})
+                grants_map = await AccessGrants.get_grants_by_resources('knowledge', knowledge_ids, db=db)
+
                 items = []
                 for file, user, knowledge in rows:
                     items.append(
@@ -466,14 +483,20 @@ class KnowledgeTable:
                             created_at=file.created_at,
                             updated_at=file.updated_at,
                             user=(UserResponse(**UserModel.model_validate(user).model_dump()) if user else None),
-                            collection=(await self._to_knowledge_model(knowledge, db=db)).model_dump(),
+                            collection=(
+                                await self._to_knowledge_model(
+                                    knowledge,
+                                    access_grants=grants_map.get(knowledge.id, []),
+                                    db=db,
+                                )
+                            ).model_dump(),
                         )
                     )
 
                 return KnowledgeFileListResponse(items=items, total=total)
 
         except Exception as e:
-            print('search_knowledge_files error:', e)
+            log.exception(e)
             return KnowledgeFileListResponse(items=[], total=0)
 
     async def check_access_by_user_id(
@@ -502,6 +525,10 @@ class KnowledgeTable:
         )
 
     async def get_knowledge_by_id(self, id: str, db: Optional[AsyncSession] = None) -> Optional[KnowledgeModel]:
+        from open_webui.retrieval.external import get_virtual_knowledge, is_virtual_knowledge_id
+
+        if is_virtual_knowledge_id(id):
+            return await get_virtual_knowledge(id)
         try:
             async with get_async_db_context(db) as db:
                 result = await db.execute(select(Knowledge).filter_by(id=id))
@@ -509,6 +536,13 @@ class KnowledgeTable:
                 return await self._to_knowledge_model(knowledge, db=db) if knowledge else None
         except Exception:
             return None
+
+    async def get_knowledge_names_by_ids(self, ids: list[str], db: Optional[AsyncSession] = None) -> dict[str, str]:
+        if not ids:
+            return {}
+        async with get_async_db_context(db) as db:
+            result = await db.execute(select(Knowledge.id, Knowledge.name).filter(Knowledge.id.in_(ids)))
+            return dict(result.all())
 
     async def get_knowledges_by_file_id(self, file_id: str, db: Optional[AsyncSession] = None) -> list[KnowledgeModel]:
         try:
@@ -569,7 +603,7 @@ class KnowledgeTable:
                             # to avoid PostgreSQL memory allocation failures on
                             # large content (#24670).
                             content_text = File.data['content'].as_string()
-                            content_text = func.substr(content_text, 1, RAG_FILE_CONTENT_SEARCH_MAX_CHARS)
+                            content_text = func.substr(content_text, 1, FILE_CONTENT_SEARCH_MAX_CHARS)
                             stmt = stmt.filter(
                                 or_(
                                     File.filename.ilike(f'%{query_key}%'),
@@ -661,8 +695,13 @@ class KnowledgeTable:
                     total=total,
                 )
         except Exception as e:
-            print(e)
+            log.exception(e)
             return KnowledgeFileListResponse(items=[], total=0)
+
+    async def get_file_ids_by_id(self, knowledge_id: str, db: Optional[AsyncSession] = None) -> list[str]:
+        async with get_async_db_context(db) as db:
+            result = await db.execute(select(KnowledgeFile.file_id).filter_by(knowledge_id=knowledge_id))
+            return list(result.scalars().all())
 
     async def get_files_by_id(self, knowledge_id: str, db: Optional[AsyncSession] = None) -> list[FileModel]:
         try:
@@ -1068,6 +1107,12 @@ class KnowledgeTable:
                 # Cycle detection: walk up from new_parent_id to ensure
                 # we don't encounter directory_id
                 if new_parent_id:
+                    # Lock the knowledge base so concurrent moves cannot both pass the cycle check
+                    knowledge_id = await db.scalar(select(KnowledgeDirectory.knowledge_id).filter_by(id=directory_id))
+                    await db.execute(
+                        update(Knowledge).where(Knowledge.id == knowledge_id).values(updated_at=Knowledge.updated_at)
+                    )
+
                     current = new_parent_id
                     seen = set()
                     while current and current not in seen:
@@ -1140,7 +1185,6 @@ class KnowledgeTable:
                     # Delete files in this directory and all subdirectories
                     await self._delete_files_in_subtree(directory_id, db=db)
 
-                # CASCADE on parent_id will handle deleting subdirectories
                 await db.execute(delete(KnowledgeDirectory).filter_by(id=directory_id))
                 await db.commit()
                 return True
@@ -1154,7 +1198,7 @@ class KnowledgeTable:
         target_directory_id: Optional[str],
         db: AsyncSession,
     ) -> None:
-        """Recursively move all files from a directory subtree to the target."""
+        """Recursively move all files from a directory subtree to the target and delete its subdirectories."""
         result = await db.execute(select(KnowledgeDirectory.id).filter_by(parent_id=directory_id))
         child_ids = [row[0] for row in result.all()]
 
@@ -1163,18 +1207,20 @@ class KnowledgeTable:
                 update(KnowledgeFile).filter_by(directory_id=child_id).values(directory_id=target_directory_id)
             )
             await self._move_files_from_subtree(child_id, target_directory_id, db=db)
+            await db.execute(delete(KnowledgeDirectory).filter_by(id=child_id))
 
     async def _delete_files_in_subtree(
         self,
         directory_id: str,
         db: AsyncSession,
     ) -> None:
-        """Recursively delete all files from a directory subtree."""
+        """Recursively delete all files and subdirectories of a directory subtree."""
         await db.execute(delete(KnowledgeFile).filter_by(directory_id=directory_id))
         result = await db.execute(select(KnowledgeDirectory.id).filter_by(parent_id=directory_id))
         child_ids = [row[0] for row in result.all()]
         for child_id in child_ids:
             await self._delete_files_in_subtree(child_id, db=db)
+            await db.execute(delete(KnowledgeDirectory).filter_by(id=child_id))
 
     async def get_files_by_id_and_directory_id(
         self,
@@ -1216,6 +1262,24 @@ class KnowledgeTable:
             except Exception as e:
                 log.exception(e)
                 return False
+
+    async def get_owners(self, filter: dict, db: AsyncSession | None = None) -> list[dict]:
+        """Who owns the knowledge bases the workspace list shows, for its owner filter."""
+        async with get_async_db_context(db) as db:
+            ids = AccessGrants.has_permission_filter(
+                db=db,
+                query=select(Knowledge.id),
+                DocumentModel=Knowledge,
+                filter=filter,
+                resource_type='knowledge',
+                permission='read',
+            )
+            result = await db.execute(
+                select(User.id, User.name)
+                .where(User.id.in_(select(Knowledge.user_id).where(Knowledge.id.in_(ids))))
+                .order_by(func.lower(User.name))
+            )
+            return [dict(row) for row in result.mappings()]
 
 
 Knowledges = KnowledgeTable()

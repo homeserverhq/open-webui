@@ -5107,61 +5107,6 @@
       "unvendored_tests": false,
       "version": "0.25.0"
     },
-    "black": {
-      "name": "black",
-      "version": "26.10.1",
-      "file_name": "black-26.10.1-py3-none-any.whl",
-      "install_dir": "site",
-      "sha256": "28842f9a8207cc1df6eb983a35a14c5a0dfcd603d214fe82d84bef552afd2e3a",
-      "package_type": "package",
-      "imports": [
-        "black"
-      ],
-      "depends": [
-        "click",
-        "mypy-extensions",
-        "packaging",
-        "pathspec",
-        "platformdirs",
-        "pytokens"
-      ]
-    },
-    "pathspec": {
-      "name": "pathspec",
-      "version": "1.1.1",
-      "file_name": "pathspec-1.1.1-py3-none-any.whl",
-      "install_dir": "site",
-      "sha256": "a00ce642f577bf7f473932318056212bc4f8bfdf53128c78bbd5af0b9b20b189",
-      "package_type": "package",
-      "imports": [
-        "pathspec"
-      ],
-      "depends": []
-    },
-    "mypy-extensions": {
-      "name": "mypy-extensions",
-      "version": "1.2.0",
-      "file_name": "mypy_extensions-1.2.0-py3-none-any.whl",
-      "install_dir": "site",
-      "sha256": "993e7a20aa5671eb41a7132cf555af30062da99729601601b9a8382b11cae768",
-      "package_type": "package",
-      "imports": [
-        "mypy_extensions"
-      ],
-      "depends": []
-    },
-    "pytokens": {
-      "name": "pytokens",
-      "version": "0.4.1",
-      "file_name": "pytokens-0.4.1-py3-none-any.whl",
-      "install_dir": "site",
-      "sha256": "26cef14744a8385f35d0e095dc8b3a7583f6c953c2e3d269c7f82484bf5ad2de",
-      "package_type": "package",
-      "imports": [
-        "pytokens"
-      ],
-      "depends": []
-    },
     "openpyxl": {
       "name": "openpyxl",
       "version": "3.1.5",
@@ -5238,10 +5183,10 @@
     },
     "xlsxwriter": {
       "name": "xlsxwriter",
-      "version": "3.3.1",
-      "file_name": "xlsxwriter-3.3.1-py3-none-any.whl",
+      "version": "3.3.6",
+      "file_name": "xlsxwriter-3.3.6-py3-none-any.whl",
       "install_dir": "site",
-      "sha256": "8e2c89e59d733fe59e112317218c64fbbc276d90a8c144ebd6f7fa15e7ab184a",
+      "sha256": "685797489e0a88470efa96c433ff463e0991edd136ca85f99811f549947efe0b",
       "package_type": "package",
       "imports": [
         "xlsxwriter"

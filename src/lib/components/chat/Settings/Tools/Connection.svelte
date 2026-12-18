@@ -10,19 +10,18 @@
 	import Cog6 from '$lib/components/icons/Cog6.svelte';
 	import AddToolServerModal from '$lib/components/AddToolServerModal.svelte';
 	import WrenchAlt from '$lib/components/icons/WrenchAlt.svelte';
+	import { WEBUI_BASE_URL } from '$lib/constants';
 
 	export let onDelete = () => {};
 	export let onSubmit = () => {};
 
 	export let connection = null;
-	export let direct = false;
 
 	let showConfigModal = false;
 </script>
 
 <AddToolServerModal
 	edit
-	{direct}
 	bind:show={showConfigModal}
 	{connection}
 	onDelete={() => {
@@ -36,7 +35,7 @@
 />
 
 <div
-	class="group/setting-row flex w-full items-center gap-3 text-xs text-gray-600 dark:text-gray-400"
+	class="group/setting-row flex w-full items-center gap-3 text-xs text-base-800 dark:text-base-200"
 >
 	<Tooltip className="w-full relative" content={''} placement="top-start">
 		<div class="flex w-full">
@@ -48,28 +47,38 @@
 				<Tooltip
 					content={connection?.type === 'mcp'
 						? $i18n.t('settings.admin.integrations.mcp.label')
-						: direct
-							? $i18n.t('settings.personal.tools.openApi.label')
-							: $i18n.t('settings.admin.integrations.openApi.label')}
+						: $i18n.t('settings.admin.integrations.openApi.label')}
 				>
-					<WrenchAlt />
+					{#if connection?.info?.profile_image_url}
+						<img
+							src={connection.info.profile_image_url.startsWith('/')
+								? `${WEBUI_BASE_URL}${connection.info.profile_image_url}`
+								: connection.info.profile_image_url}
+							alt=""
+							class="size-4 shrink-0 rounded object-cover"
+						/>
+					{:else}
+						<WrenchAlt />
+					{/if}
 				</Tooltip>
 
 				{#if connection?.info?.name}
-					<label
-						for={`${settingId}-control`}
-						class="w-full bg-transparent capitalize outline-hidden text-gray-600 dark:text-gray-400 transition-colors duration-150 group-hover/setting-row:text-gray-900 group-focus-within/setting-row:text-gray-900 dark:group-hover/setting-row:text-white dark:group-focus-within/setting-row:text-white group-has-[button[id$=-control]:enabled]/setting-row:cursor-pointer group-has-[button[id$=-control]:disabled]/setting-row:cursor-not-allowed"
+					<button
+						type="button"
+						on:click={() => (showConfigModal = true)}
+						class="w-full min-w-0 truncate text-start cursor-pointer bg-transparent capitalize outline-hidden text-base-800 dark:text-base-200 transition-colors duration-150 group-hover/setting-row:text-base-900 group-focus-within/setting-row:text-base-900 dark:group-hover/setting-row:text-white dark:group-focus-within/setting-row:text-white"
 					>
 						{connection?.info?.name ?? connection?.url}
-						<span class="text-gray-500">{connection?.info?.id ?? ''}</span>
-					</label>
+						<span class="text-base-500">{connection?.info?.id ?? ''}</span>
+					</button>
 				{:else}
-					<label
-						for={`${settingId}-control`}
-						class="text-gray-600 dark:text-gray-400 transition-colors duration-150 group-hover/setting-row:text-gray-900 group-focus-within/setting-row:text-gray-900 dark:group-hover/setting-row:text-white dark:group-focus-within/setting-row:text-white group-has-[button[id$=-control]:enabled]/setting-row:cursor-pointer group-has-[button[id$=-control]:disabled]/setting-row:cursor-not-allowed"
+					<button
+						type="button"
+						on:click={() => (showConfigModal = true)}
+						class="w-full min-w-0 truncate text-start cursor-pointer outline-hidden text-base-800 dark:text-base-200 transition-colors duration-150 group-hover/setting-row:text-base-900 group-focus-within/setting-row:text-base-900 dark:group-hover/setting-row:text-white dark:group-focus-within/setting-row:text-white"
 					>
 						{connection?.url}
-					</label>
+					</button>
 				{/if}
 			</div>
 		</div>
@@ -79,7 +88,7 @@
 		<Tooltip content={$i18n.t('Configure')} className="self-start">
 			<button
 				aria-label={$i18n.t('Configure')}
-				class="flex size-6 items-center justify-center rounded-lg text-gray-400 transition-colors hover:text-gray-700 dark:text-gray-600 dark:hover:text-gray-300"
+				class="flex size-6 items-center justify-center rounded-lg text-base-400 transition-colors hover:text-base-700 dark:text-base-600 dark:hover:text-base-300"
 				on:click={() => {
 					showConfigModal = true;
 				}}
@@ -95,6 +104,7 @@
 			<Switch
 				id={`${settingId}-control`}
 				state={connection?.config?.enable ?? true}
+				ariaLabel={`${$i18n.t('Enabled')}: ${connection?.info?.name || connection?.url}`}
 				on:change={() => {
 					if (!connection.config) connection.config = {};
 					connection.config.enable = !(connection?.config?.enable ?? true);

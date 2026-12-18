@@ -6,6 +6,7 @@
 
 	import ChatsModal from './ChatsModal.svelte';
 	import UnshareAllConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
+	import UnshareConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
 	import Spinner from '../common/Spinner.svelte';
 
 	const i18n: Writable<any> = getContext('i18n');
@@ -27,6 +28,8 @@
 	let searchController: AbortController;
 
 	let showUnshareAllConfirmDialog = false;
+	let showUnshareConfirmDialog = false;
+	let unshareChatId = '';
 
 	let filter: any = {};
 	$: filter = {
@@ -134,6 +137,14 @@
 	}}
 />
 
+<UnshareConfirmDialog
+	bind:show={showUnshareConfirmDialog}
+	confirmLabel={$i18n.t('Unshare Chat')}
+	on:confirm={() => {
+		unshareHandler(unshareChatId);
+	}}
+/>
+
 <ChatsModal
 	bind:show
 	bind:query
@@ -150,12 +161,15 @@
 		searchHandler();
 	}}
 	loadHandler={loadMoreChats}
-	{unshareHandler}
+	unshareHandler={(chatId: string) => {
+		unshareChatId = chatId;
+		showUnshareConfirmDialog = true;
+	}}
 >
 	<div slot="footer">
 		<div class="flex flex-wrap text-sm font-normal gap-1.5 mt-2 m-1 justify-end w-full">
 			<button
-				class="flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-gray-100 px-2.5 text-xs font-normal text-gray-800 transition hover:bg-gray-100/70 disabled:opacity-60 dark:bg-gray-850 dark:text-white dark:hover:bg-gray-850/60"
+				class="flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-base-100 px-2.5 text-xs font-normal text-base-800 transition hover:bg-base-100/70 disabled:opacity-60 dark:bg-base-850 dark:text-base-0 dark:hover:bg-base-850/60"
 				disabled={loading}
 				on:click={() => {
 					showUnshareAllConfirmDialog = true;

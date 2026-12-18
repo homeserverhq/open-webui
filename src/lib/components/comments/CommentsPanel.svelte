@@ -24,8 +24,11 @@
 	import { v4 as uuidv4 } from 'uuid';
 	export let view: CommentsRequest;
 	export let embedded = false;
+	// Inline in a page's flow: the page gives the padding and the scrolling.
+	export let inline = false;
 	export let modal = false;
 	export let onClose: () => void = () => {};
+	export let onLocate: ((comment: ResourceComment) => boolean) | undefined = undefined;
 	export let onCountChange: (count: number) => void = () => {};
 	let total: number | null = null;
 	const i18n = getContext<any>('i18n');
@@ -36,7 +39,10 @@
 		skill: 'Skill',
 		tool: 'Tool',
 		note: 'Note',
-		chat: 'Chat'
+		chat: 'Chat',
+		// $i18n.t('Task')
+		task: 'Task',
+		canvas: 'Canvas'
 	};
 	let resource: CommentResource | null = null;
 	const subscriptionId = uuidv4();
@@ -61,6 +67,8 @@
 	let connection: import('socket.io-client').Socket | null = null;
 	let refreshVersion = 0;
 	let revision = 0;
+	// Deleted comments stay as tombstones only while they still anchor live replies.
+	$: visibleItems = items.filter((comment) => !comment.deleted_at || comment.reply_count > 0);
 	let previousView = view;
 	$: if (view !== previousView) {
 		previousView = view;
@@ -124,25 +132,25 @@
 				}
 			);
 	};
-	const changed = (data: CommentResource) => {
+	const changed = (event: { data?: { type?: string; data?: CommentResource } }) => {
+		const { type, data } = event?.data ?? {};
+		if (!data) return;
 		if (
 			data.resource_type !== resource?.resource_type ||
 			data.resource_id !== resource?.resource_id
 		)
 			return;
+		if (type === 'comments:unavailable') {
+			fail(new CommentError(403, $i18n.t('Comments are no longer available.')));
+			return;
+		}
+		if (type !== 'comments:changed') return;
 		clearTimeout(refreshTimer);
 		refreshTimer = setTimeout(refresh, 150);
 	};
 	const reconnect = () => {
 		join();
 		refresh();
-	};
-	const unavailable = (data: CommentResource) => {
-		if (
-			data?.resource_type === resource?.resource_type &&
-			data?.resource_id === resource?.resource_id
-		)
-			fail(new CommentError(403, $i18n.t('Comments are no longer available.')));
 	};
 	const revealInitialPosition = () => {
 		if (!alive || loading || !revealPending || !commentList) return;
@@ -207,32 +215,33 @@
 	});
 	$: if ($socket !== connection) {
 		connection?.emit('comments:leave', { subscription_id: subscriptionId });
-		connection?.off('comments:changed', changed);
+		connection?.off('events', changed);
 		connection?.off('connect', reconnect);
-		connection?.off('comments:unavailable', unavailable);
 		connection = $socket;
-		connection?.on('comments:changed', changed);
+		connection?.on('events', changed);
 		connection?.on('connect', reconnect);
-		connection?.on('comments:unavailable', unavailable);
 		join();
 	}
 	onDestroy(() => {
 		alive = false;
 		clearTimeout(refreshTimer);
 		connection?.emit('comments:leave', { subscription_id: subscriptionId });
-		connection?.off('comments:changed', changed);
+		connection?.off('events', changed);
 		connection?.off('connect', reconnect);
-		connection?.off('comments:unavailable', unavailable);
 	});
 </script>
 
 <svelte:window on:focus={refresh} />
-<div class="flex flex-col min-h-0 w-full h-full {embedded ? '' : 'bg-white dark:bg-gray-900'}">
+<div
+	class="flex flex-col w-full {inline ? '' : 'min-h-0 h-full'} {embedded
+		? ''
+		: 'bg-base-0 dark:bg-base-900'}"
+>
 	{#if !embedded}
 		<header class="sticky top-0 flex min-h-10 shrink-0 items-center justify-between px-4 py-1.5">
 			<h2 class="flex items-center gap-1 font-normal text-sm" {title}>
 				{$i18n.t('Comments')}{#if total !== null && total > 0}<span
-						class="text-[0.8125rem] leading-none text-gray-400/70 dark:text-gray-500/70 font-normal"
+						class="text-[0.8125rem] leading-none text-base-400/70 dark:text-base-500/70 font-normal"
 						>{total}</span
 					>{/if}
 			</h2>
@@ -240,7 +249,7 @@
 				<button
 					type="button"
 					aria-label={$i18n.t('Close')}
-					class="flex h-7 items-center justify-center rounded-lg text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300 px-0"
+					class="flex h-7 items-center justify-center rounded-lg text-base-500 hover:text-base-700 dark:text-base-400 dark:hover:text-base-300 px-0"
 					on:click={onClose}><XMark className="size-4" /></button
 				>
 			</Tooltip>
@@ -248,7 +257,7 @@
 	{/if}
 	{#if modal && resource && title}
 		<div class="flex min-w-0 shrink-0 items-baseline gap-1.5 px-4 pb-1 leading-4">
-			<span class="shrink-0 text-[0.6875rem] text-gray-500 dark:text-gray-400">
+			<span class="shrink-0 text-[0.6875rem] text-base-500 dark:text-base-400">
 				{$i18n.t(resourceLabels[resource.resource_type])}
 			</span>
 			<span class="truncate text-xs font-normal" {title}>{title}</span>
@@ -256,7 +265,7 @@
 	{/if}
 	<div
 		bind:this={commentList}
-		class="flex-1 min-h-0 w-full overflow-y-auto will-change-transform"
+		class="w-full {inline ? '' : 'flex-1 min-h-0 overflow-y-auto will-change-transform'}"
 		class:flex={!items.length}
 		class:flex-col={!items.length}
 	>
@@ -268,22 +277,23 @@
 					? 'px-4 py-2'
 					: 'flex flex-1 flex-col items-center justify-center px-4 py-6 text-center'}
 			>
-				<p role="alert" class="text-xs text-gray-500 dark:text-gray-400">{error}</p>
+				<p role="alert" class="text-xs text-base-500 dark:text-base-400">{error}</p>
 				<button
 					type="button"
-					class="mt-1 text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-300"
+					class="mt-1 text-xs text-base-500 hover:text-base-700 dark:hover:text-base-300"
 					on:click={setup}>{$i18n.t('Retry')}</button
 				>
 			</div>{/if}
 		{#if resource && !loading}
-			{#if !items.length && !error}<div
-					class="flex flex-1 items-center justify-center px-4 py-6 text-center text-xs text-gray-500"
+			{#if !visibleItems.length && !error && !inline}<div
+					class="flex flex-1 items-center justify-center px-4 py-6 text-center text-xs text-base-500"
 				>
 					{$i18n.t('No comments yet')}
 				</div>{/if}
-			{#each items as comment (comment.id)}
-				<div class="mx-1.5 my-0.5">
-					<CommentItem {comment} onReply={reply} onChange={refresh} />
+			{#each visibleItems as comment (comment.id)}
+				<!-- Inline in a page, comments line up with the text around them. -->
+				<div class="{inline ? '-mx-0.5' : 'mx-1.5'} my-0.5">
+					<CommentItem {comment} onReply={reply} onChange={refresh} {onLocate} />
 
 					{#if replyTo?.id === comment.id}
 						<div class="ms-4">
@@ -319,14 +329,15 @@
 			{/each}
 			{#if cursor}<button
 					type="button"
-					class="mx-4 my-3 text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-300"
+					class="mx-4 my-3 text-xs text-base-500 hover:text-base-700 dark:hover:text-base-300"
 					disabled={loadingMore}
 					on:click={more}>{$i18n.t('Load more')}</button
 				>{/if}
 		{/if}
 	</div>
 	{#if resource && !loading}
-		<div class="shrink-0 px-3 pt-1 pb-3 mt-2">
+		<!-- Inline in a page, the input comes first and lines up with the page's content. -->
+		<div class="shrink-0 {inline ? 'order-first pb-2' : 'px-3 pt-1 pb-3 mt-2'}">
 			{#key `${resourceQuery(resource)}:${composerVersion}`}
 				<CommentComposer
 					bind:this={composer}

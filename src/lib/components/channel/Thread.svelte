@@ -1,10 +1,14 @@
 <script lang="ts">
-	import { goto } from '$app/navigation';
-	import { page } from '$app/stores';
+	import { getPageContext } from '$lib/utils/page';
+	const { goto, url: pageUrl, active } = getPageContext();
 
 	import { socket, user } from '$lib/stores';
 
 	import { getChannelThreadMessages, sendMessage } from '$lib/apis/channels';
+	import {
+		applyResponseStreamEvent,
+		getOutputText
+	} from '$lib/components/chat/Messages/structuredOutput';
 
 	import XMark from '$lib/components/icons/XMark.svelte';
 	import MessageInput from './MessageInput.svelte';
@@ -29,15 +33,15 @@
 
 	let messagesContainerElement = null;
 
-	let replyToMessage = null;
+	let replyToMessage: any = null;
 
 	let typingUsers = [];
 	let typingUsersTimeout = {};
 
 	$: if (threadId) {
 		initHandler(
-			$page.url.searchParams.get('thread') === threadId
-				? ($page.url.searchParams.get('message') ?? '')
+			$pageUrl.searchParams.get('thread') === threadId
+				? ($pageUrl.searchParams.get('message') ?? '')
 				: ''
 		);
 	}
@@ -76,7 +80,7 @@
 
 			await tick();
 			if (anchor) {
-				const element = document.getElementById(`message-${threadId}-${anchor}`);
+				const element = threadRoot?.querySelector(`[id="message-${threadId}-${anchor}"]`);
 				element?.scrollIntoView({ block: 'center' });
 				element?.animate([{ backgroundColor: '#a5a5c544' }, { backgroundColor: 'transparent' }], {
 					duration: 2200
@@ -116,6 +120,18 @@
 					if (idx !== -1) {
 						messages[idx] = data;
 					}
+				}
+			} else if (type === 'message:response:completion') {
+				const idx = (messages ?? []).findIndex((message) => message.id === data.id);
+
+				// data is true until Message fetches it, and that fetch includes the response stream.
+				if (idx !== -1 && messages[idx].data !== true) {
+					const output = applyResponseStreamEvent(messages[idx].data?.output ?? [], data.event);
+					messages[idx] = {
+						...messages[idx],
+						content: getOutputText(output),
+						data: { ...messages[idx].data, output }
+					};
 				}
 			} else if (type === 'message:delete') {
 				if (data.id === threadId) {
@@ -198,6 +214,16 @@
 			toast.error(`${error}`);
 			return null;
 		});
+
+		if (
+			res?.parent_id === threadId &&
+			messages &&
+			!messages.some((message) => message.id === res.id)
+		) {
+			messages = [{ ...res, user: $user, reply_to_message: reply_to_message ?? null }, ...messages];
+		}
+
+		return res;
 	};
 
 	const onChange = async () => {
@@ -213,18 +239,152 @@
 		});
 	};
 
+	const handleSocketConnect = async () => {
+		const channelId = channel?.id;
+		const currentThreadId = threadId;
+		if (!channelId || !currentThreadId || searchAnchor || messages === null) return;
+
+		const previousIds = new Set(messages.map((message) => message.id));
+		const newestPreviousAt = messages[0]?.created_at ?? 0;
+		const request = getChannelThreadMessages(
+			localStorage.token,
+			channelId,
+			currentThreadId,
+			0,
+			50
+		).catch(() => null);
+		loading = request;
+		const latest = await request;
+		if (request !== loading) return;
+		loading = null;
+		if (
+			channel?.id !== channelId ||
+			threadId !== currentThreadId ||
+			searchAnchor ||
+			messages === null ||
+			!latest
+		)
+			return;
+
+		if (latest.length === 0) {
+			onClose();
+			return;
+		}
+
+		const currentById = new Map(messages.map((message) => [message.id, message]));
+		const latestIds = new Set(latest.map((message) => message.id));
+		const reachedTop = latest.length < 50 || latest[latest.length - 1]?.id === currentThreadId;
+
+		let overlapIdx = -1;
+		if (!reachedTop) {
+			for (let idx = messages.length - 1; idx >= 0; idx--) {
+				if (previousIds.has(messages[idx].id) && latestIds.has(messages[idx].id)) {
+					overlapIdx = idx;
+					break;
+				}
+			}
+		}
+
+		const older =
+			overlapIdx !== -1
+				? messages.slice(overlapIdx + 1).filter((message) => !latestIds.has(message.id))
+				: [];
+		if (reachedTop) {
+			top = true;
+		} else if (overlapIdx === -1) {
+			top = false;
+		}
+
+		const oldestLatestAt = latest[latest.length - 1]?.created_at ?? 0;
+		const arrived = messages
+			.slice(0, overlapIdx !== -1 ? overlapIdx : messages.length)
+			.filter(
+				(message) =>
+					!latestIds.has(message.id) &&
+					!previousIds.has(message.id) &&
+					message.created_at >= oldestLatestAt
+			);
+		const refreshed = latest.map((message) => {
+			const existing = currentById.get(message.id);
+			if (
+				existing &&
+				message.data === true &&
+				existing.data &&
+				typeof existing.data === 'object' &&
+				message.updated_at === existing.updated_at
+			) {
+				return { ...message, data: existing.data };
+			}
+			return message;
+		});
+
+		const atBottom = Boolean(
+			messagesContainerElement &&
+			messagesContainerElement.scrollHeight -
+				messagesContainerElement.scrollTop -
+				messagesContainerElement.clientHeight <=
+				50
+		);
+		const hasNewMessages = latest.some(
+			(message) => !previousIds.has(message.id) && message.created_at >= newestPreviousAt
+		);
+		messages = [...arrived, ...refreshed, ...older];
+
+		await tick();
+		if (hasNewMessages && atBottom) {
+			scrollToBottom();
+		}
+	};
+
 	onMount(() => {
 		$socket?.on('events:channel', channelEventHandler);
+		$socket?.on('connect', handleSocketConnect);
 	});
 
 	onDestroy(() => {
 		loading = null;
 		$socket?.off('events:channel', channelEventHandler);
+		$socket?.off('connect', handleSocketConnect);
 	});
+	let threadRoot: HTMLDivElement;
+
+	// Runs before the thread's own Escape handlers, so what they close is still there to see.
+	const onKeyDown = (event: KeyboardEvent) => {
+		if (event.key !== 'Escape' || event.isComposing || !(event.target instanceof Element)) return;
+
+		const inThread = threadRoot?.contains(event.target);
+		const unfocused =
+			$active &&
+			event.target === document.body &&
+			!document.querySelector('.modal, [role="menu"], [role="listbox"], [data-dropdown]');
+		if (!inThread && !unfocused) return;
+
+		// Suggestions, voice recording, message editing and open menus handle Escape themselves.
+		if (
+			document.getElementById('suggestions-container') ||
+			document.querySelector('[data-voice-recording]') ||
+			event.target.closest('textarea') ||
+			threadRoot?.querySelector('[aria-haspopup][aria-expanded="true"]')
+		)
+			return;
+
+		event.preventDefault();
+		event.stopPropagation();
+		if (replyToMessage) {
+			replyToMessage = null;
+		} else {
+			onClose();
+		}
+	};
 </script>
 
+<svelte:window on:keydown|capture={onKeyDown} />
+
 {#if channel}
-	<div class="flex flex-col w-full h-full bg-white dark:bg-gray-900">
+	<div
+		bind:this={threadRoot}
+		class="flex flex-col w-full h-full rounded-[inherit] bg-base-0 dark:bg-base-900"
+	>
 		<div class="sticky top-0 flex min-h-10 items-center justify-between px-4 py-1.5">
 			<div class=" font-medium text-sm">{$i18n.t('Thread')}</div>
 
@@ -232,7 +392,7 @@
 				<button
 					type="button"
 					aria-label={$i18n.t('Close')}
-					class="flex h-7 items-center justify-center rounded-lg text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300 px-0"
+					class="flex h-7 items-center justify-center rounded-lg text-base-500 hover:text-base-700 dark:text-base-400 dark:hover:text-base-300 px-0"
 					on:click={() => {
 						onClose();
 					}}
@@ -247,7 +407,7 @@
 			bind:this={messagesContainerElement}
 		>
 			<div>
-				{#if searchAnchor}<div class="px-3 py-2 text-xs text-gray-500 flex justify-between">
+				{#if searchAnchor}<div class="px-3 py-2 text-xs text-base-500 flex justify-between">
 						<span>{$i18n.t('Showing search match')}</span><button
 							class="underline"
 							on:click={() => initHandler()}>{$i18n.t('Latest replies')}</button
@@ -299,7 +459,7 @@
 			</div>
 		</div>
 
-		<div class=" pb-3 px-3 w-full">
+		<div class=" pb-[max(0.75rem,calc(env(safe-area-inset-bottom)/2))] px-3 w-full">
 			<MessageInput
 				{messages}
 				bind:replyToMessage
@@ -310,7 +470,7 @@
 				placeholder={!channel?.write_access
 					? $i18n.t('You do not have permission to send messages in this thread.')
 					: $i18n.t('Reply to thread...')}
-				typingUsersClassName="from-white dark:from-gray-900"
+				typingUsersClassName="from-base-0 dark:from-base-900"
 				{typingUsers}
 				userSuggestions={true}
 				channelSuggestions={true}

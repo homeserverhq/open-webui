@@ -197,6 +197,8 @@ class FunctionsTable:
                     data['valves'] = encrypt_valves(data.get('valves'))
                     data['user_id'] = user_id
                     resource = existing.get(func.id)
+                    if data['created_at'] is None:
+                        data['created_at'] = resource.created_at if resource else int(time.time())
                     if resource is None:
                         resource = Function(**data)
                         session.add(resource)
@@ -365,12 +367,15 @@ class FunctionsTable:
         async with get_async_db_context(db) as db:
             try:
                 function = await db.get(Function, id)
+                if not function:
+                    raise ValueError('Function not found')
                 function.valves = encrypt_valves(valves)
                 function.updated_at = int(time.time())
                 await db.commit()
                 return FunctionModel.model_validate(function)
             except Exception:
-                return None
+                await db.rollback()
+                raise
 
     async def update_function_metadata_by_id(self, id, metadata, db=None, user_id=None):
         return await self.update_function_by_id(id, {'meta': metadata}, db=db, user_id=user_id, merge_meta=True)
@@ -399,25 +404,24 @@ class FunctionsTable:
     async def update_user_valves_by_id_and_user_id(
         self, id: str, user_id: str, valves: dict, db: AsyncSession | None = None
     ) -> dict | None:
-        try:
-            user = await Users.get_user_by_id(user_id, db=db)
-            user_settings = user.settings.model_dump() if user.settings else {}
+        user = await Users.get_user_by_id(user_id, db=db)
+        if not user:
+            raise ValueError('User not found')
+        user_settings = user.settings.model_dump() if user.settings else {}
 
-            # Check if user has "functions" and "valves" settings
-            if 'functions' not in user_settings:
-                user_settings['functions'] = {}
-            if 'valves' not in user_settings['functions']:
-                user_settings['functions']['valves'] = {}
+        # Check if user has "functions" and "valves" settings
+        if 'functions' not in user_settings:
+            user_settings['functions'] = {}
+        if 'valves' not in user_settings['functions']:
+            user_settings['functions']['valves'] = {}
 
-            user_settings['functions']['valves'][id] = encrypt_valves(valves)
+        user_settings['functions']['valves'][id] = encrypt_valves(valves)
 
-            # Update the user settings in the database
-            await Users.update_user_by_id(user_id, {'settings': user_settings}, db=db)
+        # Update the user settings in the database
+        if not await Users.update_user_by_id(user_id, {'settings': user_settings}, db=db):
+            raise ValueError('User not found')
 
-            return valves
-        except Exception as e:
-            log.exception(f'Error updating user valves by id {id} and user_id {user_id}: {e}')
-            return None
+        return valves
 
     async def update_function_by_id(
         self, id, updated, db=None, user_id=None, version_id=None, module=None, merge_meta=False
