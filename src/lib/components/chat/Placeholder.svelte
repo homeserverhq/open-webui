@@ -156,7 +156,8 @@
 	// Activity is the fallback when suggestions are explicitly disabled or empty.
 	// A filtered list stays even when empty, so its menu can clear the filter.
 	$: showActivity =
-		!hasSuggestionPrompts && (($activity?.length ?? 0) > 0 || !!($activityView.show || $activityView.actor));
+		!hasSuggestionPrompts &&
+		(($activity?.length ?? 0) > 0 || !!($activityView.show || $activityView.actor));
 	// Until activity first loads, show neither rather than flash the fallback.
 	$: waitingForActivity = !hasSuggestionPrompts && $activity === null;
 
