@@ -1339,7 +1339,8 @@ async def chat_completion(
 
         initial_title_generation = None
         if is_new_chat and tasks and TASKS.TITLE_GENERATION in tasks and model.get('owned_by') != 'router':
-            initial_title_generation = tasks.pop(TASKS.TITLE_GENERATION)
+            # Keep the title task on the chat context: it runs after the first reply is persisted.
+            initial_title_generation = tasks[TASKS.TITLE_GENERATION]
         elif is_new_chat and agent_model:
             initial_title_generation = False  # Still give agent chats a first-message title.
 
@@ -1522,29 +1523,6 @@ async def chat_completion(
                         except Exception as e:
                             log.debug('Error inserting chat files: %s', e)
                             pass
-
-                    if initial_title_generation is not None and all_assistant_ids:
-                        title_metadata = {
-                            **metadata,
-                            'message_id': all_assistant_ids[0],
-                        }
-                        event_emitter = await get_event_emitter(title_metadata, update_db=False)
-                        title_ctx = {
-                            'request': request,
-                            'form_data': form_data,
-                            'user': user,
-                            'metadata': title_metadata,
-                            'tasks': {TASKS.TITLE_GENERATION: initial_title_generation},
-                            'event_emitter': event_emitter,
-                        }
-
-                        async def run_initial_title_generation():
-                            try:
-                                await background_tasks_handler(title_ctx)
-                            except Exception:
-                                log.exception('Error generating initial chat title')
-
-                        asyncio.create_task(run_initial_title_generation())
                 else:
                     chat = existing_chat
                     if chat is None or not await Chats.has_chat_access(chat_id, user, permission='write', chat=chat):
@@ -1632,6 +1610,7 @@ async def chat_completion(
                             for key, value in (tasks or {}).items()
                             if key not in (TASKS.TITLE_GENERATION, TASKS.TAGS_GENERATION)
                         } or None
+                        initial_title_generation = None
 
                     user_message_files = user_message.get('files', [])
                     if user_message_files:
@@ -1723,13 +1702,18 @@ async def chat_completion(
                     response = await run_agent(request, form_data, user, metadata, model)
                     if tasks and TASKS.TITLE_GENERATION in tasks:
                         title_tasks = {TASKS.TITLE_GENERATION: tasks[TASKS.TITLE_GENERATION]}
-                        ctx = await build_chat_response_context(
+                        title_ctx = await build_chat_response_context(
                             request, form_data, user, model, metadata, title_tasks, []
                         )
-                        try:
-                            await background_tasks_handler(ctx)
-                        except Exception:
-                            log.exception('Error generating agent chat title')
+
+                        async def run_agent_title_generation():
+                            try:
+                                await background_tasks_handler(title_ctx)
+                            except Exception:
+                                log.exception('Error generating agent chat title')
+
+                        # The agent reply is already persisted; do not hold its response for the title call.
+                        asyncio.create_task(run_agent_title_generation())
                     return response
                 # Saved chats load the message after approved tool calls run, so their results are kept
                 if metadata.get('assistant_message_id') and not is_saved_chat_id(metadata.get('chat_id')):
@@ -1739,21 +1723,6 @@ async def chat_completion(
                 )
                 if paused:
                     return {'status': True, 'chat_id': metadata.get('chat_id'), 'paused': True}
-                # Titled after routing, on the model the router picked.
-                if is_new_chat and tasks and TASKS.TITLE_GENERATION in tasks and routed:
-                    title_tasks = {TASKS.TITLE_GENERATION: tasks.pop(TASKS.TITLE_GENERATION)}
-                    title_ctx = await build_chat_response_context(
-                        request, form_data, user, model, metadata, title_tasks, []
-                    )
-
-                    async def run_router_title_generation():
-                        try:
-                            await background_tasks_handler(title_ctx)
-                        except Exception:
-                            log.exception('Error generating router chat title')
-
-                    asyncio.create_task(run_router_title_generation())
-
                 response = await chat_completion_handler(request, form_data, user)
 
                 if isinstance(response, Response) and response.status_code >= 400:
@@ -1929,13 +1898,18 @@ async def chat_completion(
 
             # Only the first model runs chat-level background tasks;
             # subsequent models only run follow-ups.
+            first_model_tasks = (
+                {**(tasks or {}), TASKS.TITLE_GENERATION: initial_title_generation}
+                if initial_title_generation is not None
+                else tasks
+            )
             process = process_chat(
                 request,
                 model_form_data,
                 user,
                 per_model_metadata,
                 resolved_model,
-                tasks
+                first_model_tasks
                 if idx == 0
                 else {
                     k: v for k, v in (tasks or {}).items() if k not in (TASKS.TITLE_GENERATION, TASKS.TAGS_GENERATION)
@@ -1989,7 +1963,12 @@ async def chat_completion(
         try:
             if metadata['message_id']:
                 await continue_assistant_message(metadata['message_id'], message_ids[0]['meta'].get('run_id'))
-            return await process_chat(request, form_data, user, metadata, model, tasks)
+            direct_tasks = (
+                {**(tasks or {}), TASKS.TITLE_GENERATION: initial_title_generation}
+                if initial_title_generation is not None
+                else tasks
+            )
+            return await process_chat(request, form_data, user, metadata, model, direct_tasks)
         except HTTPException:
             raise
         except Exception as e:
