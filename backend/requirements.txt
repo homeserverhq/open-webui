@@ -48,6 +48,10 @@ tiktoken==0.13.0
 mcp==2.3.0
 httpx-sse==0.4.3
 
+# Compatibility for tools written before upstream dropped LangChain.
+langchain-core==1.4.8
+rank-bm25==0.2.2
+
 openai==2.29.0
 anthropic==0.86.0
 
